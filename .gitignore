@@ -1,0 +1,21 @@
+# Keys and this computer's settings
+keys.js
+local.properties
+*.jks
+*.keystore
+
+# Built files
+*.apk
+build/
+.gradle/
+.kotlin/
+
+# Photos of the TV, and copies of files in firestick-app
+/Netflix Pictures/
+/Stremflix Pictures/
+/avatars/
+/stremio-netflix-mockup.html
+
+.DS_Store
+.idea/
+*.iml
