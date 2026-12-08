@@ -30,7 +30,7 @@
 
 **Plays what the Fire Stick can handle**
 - Hardware playback of 4K, HDR and Dolby formats through Media3 ExoPlayer.
-- Skip buttons for intros, next episode autoplay, audio and subtitle choices.
+- Next episode autoplay, audio and subtitle choices.
 - Night mode for clearer dialogue, or open the video in VLC or Nova instead.
 
 **Fits the household**

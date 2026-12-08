@@ -106,10 +106,6 @@ class PlayerActivity : AppCompatActivity() {
         @Volatile
         var activeInstance: WeakReference<PlayerActivity>? = null
 
-        fun deliverAsyncSkipSegments(targetItemId: String, segmentsJson: String) {
-            activeInstance?.get()?.onAsyncSkipSegments(targetItemId, segmentsJson)
-        }
-
         fun deliverAsyncSubtitles(targetItemId: String, subtitlesJson: String) {
             activeInstance?.get()?.onAsyncSubtitles(targetItemId, subtitlesJson)
         }
@@ -134,7 +130,7 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var txtEpisode: TextView
     private lateinit var txtLogo: TextView
     private lateinit var imgLogo: ImageView
-    private lateinit var txtSkipToast: TextView
+    private lateinit var txtToast: TextView
     private lateinit var btnPlayPause: ImageButton
     private lateinit var btnEpisodes: ImageButton
     private lateinit var btnNextEp: ImageButton
@@ -142,27 +138,21 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var btnOtherTracks: Button
     private lateinit var btnSettings: ImageButton
     private lateinit var rateButtons: Map<String, Button>
-    private lateinit var btnSkipSegment: Button
     private lateinit var sideDrawer: LinearLayout
     private lateinit var sideDrawerList: LinearLayout
     private lateinit var txtDrawerTitle: TextView
 
-    data class SkipSegment(val type: String, val label: String, val startSec: Double, val endSec: Double, val source: String)
     data class StreamCandidate(val url: String, val label: String, val preferAudioLang: String, val forceSubs: Boolean)
     data class SubTrackInfo(val url: String, val lang: String)
     data class SeasonEpInfo(val s: Int, val ep: Int, val name: String)
     data class Quad(val fg: Int, val bg: Int, val sp: Float, val label: String)
 
-    private val skipSegments = mutableListOf<SkipSegment>()
-    private val autoSkippedTypes = mutableSetOf<String>()
     private val backupStreams = mutableListOf<StreamCandidate>()
     private val rawSubTracks = mutableListOf<SubTrackInfo>()
     private val seasonEpisodes = mutableListOf<SeasonEpInfo>()
     private val subtitleConfigs = mutableListOf<MediaItem.SubtitleConfiguration>()
 
     private var currentStreamIdx = 0
-    private var activeSkipSegment: SkipSegment? = null
-    private var autoSkipEnabled = false
     private var autoNextEnabled = true
     private var matchFrameRateEnabled = true
     private var nightModeEnabled = false
@@ -211,8 +201,8 @@ class PlayerActivity : AppCompatActivity() {
     }
 
 
-    private val hideSkipToastRunnable = Runnable {
-        txtSkipToast.visibility = View.GONE
+    private val hideToastRunnable = Runnable {
+        txtToast.visibility = View.GONE
     }
 
     private val tickRunnable = object : Runnable {
@@ -233,36 +223,6 @@ class PlayerActivity : AppCompatActivity() {
                 }
             } else {
                 bufferingStartedAt = 0L
-            }
-
-            // IntroDB / AniSkip skip segment evaluation (validated against real loaded video duration!)
-            val posSec = pos / 1000.0
-            val durSec = dur / 1000.0
-            val match = skipSegments.firstOrNull { seg ->
-                val boundsOk = durSec <= 60.0 || (
-                    seg.endSec <= durSec + 2.0 &&
-                    (seg.type != "intro" || seg.endSec <= durSec * 0.65) &&
-                    (seg.type != "outro" || seg.startSec >= durSec * 0.55)
-                )
-                boundsOk && posSec >= seg.startSec && posSec < (seg.endSec - 1.0)
-            }
-            if (match != null) {
-                if (autoSkipEnabled && (match.type == "intro" || match.type == "recap") && !autoSkippedTypes.contains(match.type)) {
-                    autoSkippedTypes.add(match.type)
-                    p.seekTo((match.endSec * 1000.0).toLong())
-                    btnSkipSegment.visibility = View.GONE
-                    activeSkipSegment = null
-                    showToast("Auto-skipped ${match.type} • ${match.source}")
-                } else {
-                    val becameVisible = btnSkipSegment.visibility != View.VISIBLE || activeSkipSegment?.type != match.type
-                    activeSkipSegment = match
-                    btnSkipSegment.text = "${match.label} ⏭"
-                    btnSkipSegment.visibility = View.VISIBLE
-                    if (becameVisible && !hudVisible) btnSkipSegment.requestFocus()
-                }
-            } else if (activeSkipSegment != null) {
-                activeSkipSegment = null
-                btnSkipSegment.visibility = View.GONE
             }
 
             if (System.currentTimeMillis() - progressSavedAt > 15_000L) saveProgress()
@@ -295,7 +255,7 @@ class PlayerActivity : AppCompatActivity() {
         txtEpisode = findViewById(R.id.txt_episode)
         txtLogo = findViewById(R.id.txt_logo)
         imgLogo = findViewById(R.id.img_logo)
-        txtSkipToast = findViewById(R.id.txt_skip_toast)
+        txtToast = findViewById(R.id.txt_toast)
         btnPlayPause = findViewById(R.id.btn_play_pause)
         btnEpisodes = findViewById(R.id.btn_episodes)
         btnNextEp = findViewById(R.id.btn_next_ep)
@@ -303,15 +263,9 @@ class PlayerActivity : AppCompatActivity() {
         btnOtherTracks = findViewById(R.id.btn_other_tracks)
         btnSettings = findViewById(R.id.btn_settings)
         rateButtons = mapOf("no" to findViewById(R.id.btn_rate_no), "like" to findViewById(R.id.btn_rate_like), "love" to findViewById(R.id.btn_rate_love))
-        btnSkipSegment = findViewById(R.id.btn_skip_segment)
         sideDrawer = findViewById(R.id.side_drawer)
         sideDrawerList = findViewById(R.id.side_drawer_list)
         txtDrawerTitle = findViewById(R.id.txt_drawer_title)
-
-        // Ensure Skip Intro pill switches text color cleanly on TV focus
-        btnSkipSegment.setOnFocusChangeListener { _, hasFocus ->
-            btnSkipSegment.setTextColor(if (hasFocus) Color.parseColor("#141414") else Color.WHITE)
-        }
 
         launchPicture?.let {
             launchArt.setImageBitmap(it)
@@ -475,7 +429,6 @@ class PlayerActivity : AppCompatActivity() {
         season = payload.optInt("season", 0)
         episode = payload.optInt("episode", 0)
         streamUrl = payload.optString("url", "")
-        autoSkipEnabled = payload.optBoolean("autoSkip", false)
         autoNextEnabled = payload.optBoolean("autoNext", true)
         hasNextEpisode = payload.optJSONObject("nextEpisode") != null
 
@@ -495,18 +448,6 @@ class PlayerActivity : AppCompatActivity() {
         }
         if (backupStreams.isEmpty() && streamUrl.isNotBlank()) {
             backupStreams.add(StreamCandidate(streamUrl, payload.optString("streamLabel", ""), payload.optString("preferAudioLang", "en"), payload.optBoolean("forceSubs", false)))
-        }
-
-        skipSegments.clear()
-        autoSkippedTypes.clear()
-        activeSkipSegment = null
-        btnSkipSegment.visibility = View.GONE
-        val segArr = payload.optJSONArray("skipSegments")
-        if (segArr != null) {
-            for (i in 0 until segArr.length()) {
-                val s = segArr.optJSONObject(i) ?: continue
-                skipSegments.add(SkipSegment(s.optString("type", "intro"), s.optString("label", "Skip Intro"), s.optDouble("startSec", 0.0), s.optDouble("endSec", 0.0), s.optString("source", "IntroDB")))
-            }
         }
 
         rawSubTracks.clear()
@@ -588,7 +529,7 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun showError(message: String) {
         setLoading(false)
-        txtSkipToast.visibility = View.GONE // "Trying 2 of 2…" is no longer true
+        txtToast.visibility = View.GONE // "Trying 2 of 2…" is no longer true
         txtError.text = message
         txtError.visibility = View.VISIBLE
         showHud(autoHide = false)
@@ -769,11 +710,6 @@ class PlayerActivity : AppCompatActivity() {
             player?.setPlaybackSpeed(speedOptions[speedIdx])
             showToast("Speed: ${speedOptions[speedIdx]}×")
             openSettingsDrawer(8)
-        }
-        rows += addDrawerRow("Skip Opening (+85s)") {
-            player?.let { it.seekTo(it.currentPosition + 85_000L) }
-            closeDrawer()
-            showToast("Skipped +85s")
         }
         if (backupStreams.size > 1) {
             rows += addDrawerRow("Stream ${currentStreamIdx + 1} of ${backupStreams.size}: ${backupStreams[currentStreamIdx].label}") {
@@ -995,17 +931,6 @@ class PlayerActivity : AppCompatActivity() {
             if (p.isPlaying) p.pause() else p.play()
             showHud()
         }
-        btnSkipSegment.setOnClickListener {
-            val seg = activeSkipSegment ?: return@setOnClickListener
-            autoSkippedTypes.add(seg.type)
-            if (seg.type == "outro" && hasNextEpisode) handleNextEpisodeAdvance()
-            else {
-                player?.seekTo((seg.endSec * 1000.0).toLong())
-                btnSkipSegment.visibility = View.GONE
-                activeSkipSegment = null
-                showToast("Skipped ${seg.type} • ${seg.source}")
-            }
-        }
         btnTracks.setOnClickListener {
             setSubtitles(!subsEnabled)
             showToast(if (subsEnabled) "Subtitles ON" else "Subtitles OFF")
@@ -1115,10 +1040,6 @@ class PlayerActivity : AppCompatActivity() {
                         return true
                     }
                     if (!hudVisible && sideDrawer.visibility != View.VISIBLE) {
-                        if (btnSkipSegment.visibility == View.VISIBLE && activeSkipSegment != null) {
-                            btnSkipSegment.performClick()
-                            return true
-                        }
                         showHud()
                         btnPlayPause.requestFocus()
                         return true
@@ -1151,20 +1072,6 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
-    fun onAsyncSkipSegments(targetItemId: String, segmentsJson: String) {
-        runOnUiThread {
-            if (targetItemId != itemId) return@runOnUiThread
-            try {
-                val arr = JSONArray(segmentsJson)
-                skipSegments.clear()
-                for (i in 0 until arr.length()) {
-                    val s = arr.optJSONObject(i) ?: continue
-                    skipSegments.add(SkipSegment(s.optString("type", "intro"), s.optString("label", "Skip Intro"), s.optDouble("startSec", 0.0), s.optDouble("endSec", 0.0), s.optString("source", "IntroDB")))
-                }
-            } catch (_: Exception) {}
-        }
-    }
-
     fun onAsyncSubtitles(targetItemId: String, subtitlesJson: String) {
         runOnUiThread {
             if (targetItemId != itemId) return@runOnUiThread
@@ -1192,10 +1099,10 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun showToast(msg: String) {
-        txtSkipToast.text = msg
-        txtSkipToast.visibility = View.VISIBLE
-        handler.removeCallbacks(hideSkipToastRunnable)
-        handler.postDelayed(hideSkipToastRunnable, 3000L)
+        txtToast.text = msg
+        txtToast.visibility = View.VISIBLE
+        handler.removeCallbacks(hideToastRunnable)
+        handler.postDelayed(hideToastRunnable, 3000L)
     }
 
     private fun hideHud() {

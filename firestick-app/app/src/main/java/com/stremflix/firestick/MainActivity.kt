@@ -236,11 +236,6 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun attachSkipSegments(itemId: String, segmentsJson: String) {
-            PlayerActivity.deliverAsyncSkipSegments(itemId, segmentsJson)
-        }
-
-        @JavascriptInterface
         fun attachSubtitles(itemId: String, subtitlesJson: String) {
             PlayerActivity.deliverAsyncSubtitles(itemId, subtitlesJson)
         }

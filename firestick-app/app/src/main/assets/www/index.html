@@ -1362,15 +1362,6 @@ img, svg { display: block; }
   display: inline-flex; align-items: center; gap: 7px; font-size: 13.5px; font-weight: 600;
 }
 .p-icon-btn:hover, .p-icon-btn:focus-visible { background: rgba(255,255,255,0.24); }
-.skip-segment-btn {
-  position: absolute; right: var(--safe-x); bottom: 112px; z-index: 8;
-  padding: 12px 26px; border-radius: 6px;
-  background: rgba(20, 20, 20, 0.88); border: 2px solid #ffffff;
-  color: #ffffff; font-size: 15.5px; font-weight: 700;
-  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.72);
-  transition: background 0.14s, color 0.14s, transform 0.14s;
-}
-.skip-segment-btn:hover, .skip-segment-btn:focus-visible { background: #ffffff; color: #141414; transform: scale(1.04); }
 .scrub-wrap { display: flex; align-items: center; gap: 12px; }
 .scrub-track { flex: 1; height: 7px; background: rgba(255,255,255,0.28); border-radius: 99px; position: relative; cursor: pointer; }
 .scrub-fill { position: absolute; top: 0; bottom: 0; left: 0; background: var(--red); border-radius: 99px; }
@@ -1489,7 +1480,6 @@ img, svg { display: block; }
     </div>
     <button class="p-icon-btn" id="p-ext-btn">Copy / External Player</button>
   </div>
-  <button class="skip-segment-btn hide" id="p-skip-btn">Skip Intro</button>
   <div class="player-bottom">
     <div class="scrub-wrap">
       <div class="scrub-track" id="p-scrub"><div class="scrub-fill" id="p-fill"></div></div>
@@ -1500,7 +1490,6 @@ img, svg { display: block; }
         <button class="p-icon-btn" id="p-play-btn">Pause</button>
         <button class="p-icon-btn" id="p-rw-btn">-10s</button>
         <button class="p-icon-btn" id="p-fw-btn">+10s</button>
-        <button class="p-icon-btn" id="p-skip85-btn">Skip +85s</button>
       </div>
       <button class="p-icon-btn" id="p-switch-src-btn">Switch Stream</button>
     </div>
@@ -1663,7 +1652,7 @@ function mkProfile(name, avatar, kid = false) {
     id: 'p_' + Math.random().toString(36).slice(2, 9),
     name, avatar, kid, pin: '',
     quality: '4K', minRes: '1080p', animePref: kid ? 'dub_then_sub' : 'dub_then_sub',
-    maxSizeGB: 28, autoPlayBest: true, autoSkip: false, autoNext: true,
+    maxSizeGB: 28, autoPlayBest: true, autoNext: true,
     avoidDvP7: true, matchFrameRate: true, nightMode: false,
     subSize: 'medium', subColor: 'white', subBg: 'translucent',
     useExternalPlayer: false,
@@ -1746,7 +1735,6 @@ const DISK_CACHE_KEY = 'stremflix-catalog-swr-v1';
 const cacheCatalog = new Map();
 const cacheMeta = new Map();
 const cacheStreams = new Map();
-const cacheSkip = new Map();
 const cacheMalId = new Map();
 const cacheRelated = new Map();
 const cacheCollection = new Map();
@@ -2930,7 +2918,7 @@ async function fetchSubtitles(item, season = null, episode = null) {
   return results.flat().filter(s => s.url);
 }
 
-/* Fetch high-accuracy Intro / Recap / Outro timestamps from IntroDB + Season-Aware AniSkip */
+/* MyAnimeList id, for anime recommendations */
 async function resolveMalId(item, season = 1) {
   const se = Math.max(1, Number(season) || 1);
   const cKey = `${item.id}:s${se}`;
@@ -2984,94 +2972,6 @@ async function resolveMalId(item, season = 1) {
   } catch {}
   cacheMalId.set(cKey, null);
   return null;
-}
-
-function isValidSkipSegment(seg) {
-  if (!seg || !Number.isFinite(seg.startSec) || !Number.isFinite(seg.endSec)) return false;
-  const dur = seg.endSec - seg.startSec;
-  if (seg.startSec < 0 || dur < 10) return false;
-  if (seg.type === 'intro') return dur >= 14 && dur <= 185 && seg.startSec <= 900;
-  if (seg.type === 'recap') return dur >= 10 && dur <= 240 && seg.startSec <= 380;
-  if (seg.type === 'outro') return dur >= 20 && dur <= 260 && seg.startSec >= 420;
-  return true;
-}
-
-async function fetchSkipSegments(item, season, episode) {
-  if (!episode || item.type === 'movie') return [];
-  const se = Math.max(1, Number(season) || 1);
-  const ep = Number(episode);
-  const key = `${item.id}:${se}:${ep}`;
-  if (cacheSkip.has(key)) return cacheSkip.get(key);
-
-  const isImdb = /^tt\d+$/i.test(item.id || '');
-  const anime = isAnimeItem(item);
-  const byType = new Map();
-  const addSeg = seg => {
-    if (!isValidSkipSegment(seg)) return;
-    if (!byType.has(seg.type)) byType.set(seg.type, seg);
-  };
-
-  // Query IntroDB AND AniSkip in parallel for maximum accuracy & coverage across OP/Intro, Recap, and ED/Credits!
-  const tasks = [];
-  if (isImdb) {
-    tasks.push((async () => {
-      try {
-        const url = `https://api.introdb.app/segments?imdb_id=${encodeURIComponent(item.id)}&season=${se}&episode=${ep}`;
-        const res = await stremioFetch(url, { timeout: 5000 });
-        if (!res.ok) return;
-        const d = await res.json();
-        if (d.recap) addSeg({ type: 'recap', label: 'Skip Recap', startSec: Number(d.recap.start_sec), endSec: Number(d.recap.end_sec), source: 'IntroDB' });
-        if (d.intro) addSeg({ type: 'intro', label: 'Skip Intro', startSec: Number(d.intro.start_sec), endSec: Number(d.intro.end_sec), source: 'IntroDB' });
-        if (d.outro) addSeg({ type: 'outro', label: 'Skip Credits', startSec: Number(d.outro.start_sec), endSec: Number(d.outro.end_sec), source: 'IntroDB' });
-      } catch {}
-    })());
-  }
-
-  if (anime) {
-    tasks.push((async () => {
-      const malId = await resolveMalId(item, se);
-      if (!malId) return;
-      // Try season-relative episode first; if season > 1 and AniSkip has no result, try absolute episode on S1 MAL ID
-      const tryAniSkip = async (mid, epNum) => {
-        try {
-          const url = `https://api.aniskip.com/v2/skip-times/${encodeURIComponent(mid)}/${epNum}?types=op&types=mixed-op&types=ed&types=recap&episodeLength=0`;
-          const res = await stremioFetch(url, { timeout: 5000 });
-          if (!res.ok) return [];
-          const d = await res.json();
-          return (d.found && Array.isArray(d.results)) ? d.results : [];
-        } catch { return []; }
-      };
-      let results = await tryAniSkip(malId, ep);
-      if (!results.length && se > 1) {
-        const s1Mal = await resolveMalId(item, 1);
-        const absEp = computeAbsoluteEpisode(item, se, ep);
-        if (s1Mal && absEp && s1Mal !== malId) results = await tryAniSkip(s1Mal, absEp);
-      }
-      // Group competing submissions by type & pick the cleanest standard-length anime match (~1440s)
-      const grouped = new Map();
-      for (const r of results) {
-        const iv = r.interval;
-        if (!iv || iv.endTime <= iv.startTime) continue;
-        const t = (r.skipType === 'op' || r.skipType === 'mixed-op') ? 'intro' : r.skipType === 'ed' ? 'outro' : 'recap';
-        if (!grouped.has(t)) grouped.set(t, []);
-        grouped.get(t).push(r);
-      }
-      for (const [t, arr] of grouped) {
-        arr.sort((a, b) => Math.abs((a.episodeLength || 1440) - 1440) - Math.abs((b.episodeLength || 1440) - 1440));
-        const best = arr[0];
-        const label = t === 'intro' ? 'Skip Opening' : t === 'outro' ? 'Skip Ending' : 'Skip Recap';
-        // For Anime, AniSkip community OP/ED timestamps are generally tighter than generic TV databases
-        const seg = { type: t, label, startSec: Number(best.interval.startTime), endSec: Number(best.interval.endTime), source: 'AniSkip' };
-        if (isValidSkipSegment(seg)) byType.set(t, seg);
-      }
-    })());
-  }
-
-  await Promise.all(tasks);
-  const segments = [...byType.values()].sort((a, b) => a.startSec - b.startSec);
-  cacheSkip.set(key, segments);
-  capMap(cacheSkip, 80);
-  return segments;
 }
 
 /* Discover available catalog rows from installed addons */
@@ -3386,7 +3286,6 @@ function openProfileEditor(p) {
       </div>
       <label class="chk-row"><span><strong>Kids Profile</strong> — Filters mature genres</span><input type="checkbox" id="pe-kid" ${draft.kid ? 'checked' : ''}></label>
       <label class="chk-row"><span><strong>Netflix Instant Play</strong> — Auto-pick best 1080p+ English TorBox stream</span><input type="checkbox" id="pe-auto" ${draft.autoPlayBest ? 'checked' : ''}></label>
-      <label class="chk-row"><span><strong>Auto-Skip Intros &amp; Recaps</strong> — Uses IntroDB &amp; AniSkip</span><input type="checkbox" id="pe-skip" ${draft.autoSkip ? 'checked' : ''}></label>
       <label class="chk-row"><span><strong>Autoplay Next Episode</strong> (with background pre-fetch)</span><input type="checkbox" id="pe-next" ${draft.autoNext ? 'checked' : ''}></label>
       <label class="chk-row"><span><strong>HDR10 Safe Fallback</strong> — Avoid DV Profile 7 purple/green tint</span><input type="checkbox" id="pe-dvp7" ${draft.avoidDvP7 !== false ? 'checked' : ''}></label>
       <label class="chk-row"><span><strong>24p Cinema Frame-Rate Match</strong> — Smooth 23.976fps HDMI on Firestick</span><input type="checkbox" id="pe-24p" ${draft.matchFrameRate !== false ? 'checked' : ''}></label>
@@ -3419,7 +3318,6 @@ function openProfileEditor(p) {
       subColor, subSize,
       kid: $('#pe-kid').checked,
       autoPlayBest: $('#pe-auto').checked,
-      autoSkip: $('#pe-skip').checked,
       autoNext: $('#pe-next').checked,
       avoidDvP7: $('#pe-dvp7').checked,
       matchFrameRate: $('#pe-24p').checked,
@@ -6134,7 +6032,6 @@ async function playItem(item, se, ep, startSec, explicitStream) {
   // Keep Detail Screen mounted behind #launch-curtain so pressing Back in the player
   // returns directly to this movie/show's Detail Page instead of kicking back to Home!
   if (IS_NATIVE_FIRESTICK && typeof window.FirestickBridge.playVideo === 'function') {
-    const cachedSkips = cacheSkip.get(`${item.id}:${se || 1}:${ep}`) || [];
     const payload = {
       id: item.id,
       type: item.type,
@@ -6150,7 +6047,6 @@ async function playItem(item, se, ep, startSec, explicitStream) {
       episode: ep || 0,
       startSec: Math.max(0, Math.floor(startSec || 0)),
       resume: { profileId: activeProfile.id, item: compactItem(item) },
-      autoSkip: Boolean(activeProfile.autoSkip),
       autoNext: Boolean(activeProfile.autoNext),
       matchFrameRate: activeProfile.matchFrameRate !== false,
       nightMode: Boolean(activeProfile.nightMode),
@@ -6158,7 +6054,6 @@ async function playItem(item, se, ep, startSec, explicitStream) {
       subColor: activeProfile.subColor || 'white',
       useExternal: Boolean(activeProfile.useExternalPlayer),
       subtitles: [],
-      skipSegments: cachedSkips,
       nextEpisode: nextEpisodePayload,
       seasonEpisodes,
       headers: stream.behaviorHints?.proxyHeaders?.request || {}
@@ -6171,12 +6066,7 @@ async function playItem(item, se, ep, startSec, explicitStream) {
     launchPending = false;
     window.FirestickBridge.playVideo(JSON.stringify(payload));
 
-    // Fire-and-forget async enrichment: attach Intro Skip & Subtitles live while playing!
-    if (!cachedSkips.length && typeof window.FirestickBridge.attachSkipSegments === 'function') {
-      fetchSkipSegments(item, se, ep).then(segs => {
-        if (segs.length) window.FirestickBridge.attachSkipSegments(item.id, JSON.stringify(segs));
-      }).catch(() => {});
-    }
+    // Fire-and-forget async enrichment: attach subtitles live while playing!
     if (typeof window.FirestickBridge.attachSubtitles === 'function') {
       fetchSubtitles(item, se, ep).then(subs => {
         if (subs.length) {
@@ -6190,14 +6080,12 @@ async function playItem(item, se, ep, startSec, explicitStream) {
     return;
   }
 
-  // 2) DESKTOP BROWSER FALLBACK PLAYER (also async skips!)
+  // 2) DESKTOP BROWSER FALLBACK PLAYER
   hideLaunchCurtain();
   closeModal(false);
-  activeWebPlay = { item, se, ep, stream, epTitle, streamLabel, skipSegments: [], skippedTypes: new Set(), activeSeg: null };
-  fetchSkipSegments(item, se, ep).then(segs => { if (activeWebPlay?.item?.id === item.id) activeWebPlay.skipSegments = segs; }).catch(() => {});
+  activeWebPlay = { item, se, ep, stream, epTitle, streamLabel };
   $('#player-screen').classList.remove('hide');
   $('#player-fallback').classList.add('hide');
-  $('#p-skip-btn').classList.add('hide');
   $('#p-title').textContent = epTitle;
   $('#p-subtitle').textContent = streamLabel;
   const v = $('#web-video');
@@ -6254,27 +6142,23 @@ window.__resolveEpisodeForPlayer = async (itemId, targetSeason, targetEp) => {
       forceSubs: Boolean(best.forceSubs),
       backupStreams: playable.slice(0, MAX_PLAYER_STREAMS).map(s => ({ url: s.url, label: s.cleanLabel, preferAudioLang: s.preferAudioLang || 'en', forceSubs: Boolean(s.forceSubs) })),
       season: targetSeason, episode: targetEp, startSec: 0,
-      autoSkip: Boolean(activeProfile.autoSkip),
       autoNext: Boolean(activeProfile.autoNext),
       subtitles: [],
-      skipSegments: cacheSkip.get(`${full.id}:${targetSeason}:${targetEp}`) || [],
       nextEpisode: nextEp,
       seasonEpisodes
     };
     window.FirestickBridge.deliverEpisodePayload(JSON.stringify(payload));
-    fetchSkipSegments(full, targetSeason, targetEp).then(segs => { if (segs.length) window.FirestickBridge.attachSkipSegments(full.id, JSON.stringify(segs)); }).catch(() => {});
     fetchSubtitles(full, targetSeason, targetEp).then(subs => { if (subs.length) window.FirestickBridge.attachSubtitles(full.id, JSON.stringify(subs.slice(0, 8).map(s => ({ url: s.url, lang: s.lang || 'eng' })))); }).catch(() => {});
     if (nextEp) setTimeout(() => prefetchNextEpisodeForFirestick(full, nextEp), 3500);
   } catch {}
 };
 
-// Background Pre-Fetcher: resolves next episode's TorBox stream, subtitles, and IntroDB/AniSkip segments
+// Background Pre-Fetcher: resolves next episode's TorBox stream and subtitles
 async function prefetchNextEpisodeForFirestick(item, nxt) {
   try {
-    const [nextStreams, nextSubs, nextSkips] = await Promise.all([
+    const [nextStreams, nextSubs] = await Promise.all([
       fetchStreams(item, nxt.s, nxt.ep),
-      fetchSubtitles(item, nxt.s, nxt.ep),
-      fetchSkipSegments(item, nxt.s, nxt.ep)
+      fetchSubtitles(item, nxt.s, nxt.ep)
     ]);
     const playable = nextStreams.filter(s => s.isDirectUrl);
     if (!playable.length) return;
@@ -6292,16 +6176,14 @@ async function prefetchNextEpisodeForFirestick(item, nxt) {
       id: item.id, type: item.type, name: item.name,
       title: `${item.name} • S${nxt.s}:E${nxt.ep}`,
       ...playerHeader(item, nxt.s, nxt.ep),
-      streamLabel: `${best.cleanLabel}${nextSkips.length ? ` • Intro Skip (${nextSkips[0].source})` : ''}`,
+      streamLabel: best.cleanLabel,
       url: best.url,
       preferAudioLang: best.preferAudioLang || 'en',
       forceSubs: Boolean(best.forceSubs),
       backupStreams: playable.slice(0, MAX_PLAYER_STREAMS).map(s => ({ url: s.url, label: s.cleanLabel, preferAudioLang: s.preferAudioLang || 'en', forceSubs: Boolean(s.forceSubs) })),
       season: nxt.s, episode: nxt.ep, startSec: 0,
-      autoSkip: Boolean(activeProfile.autoSkip),
       autoNext: Boolean(activeProfile.autoNext),
       subtitles: nextSubs.slice(0, 8).map(s => ({ url: s.url, lang: s.lang || 'eng' })),
-      skipSegments: nextSkips,
       nextEpisode: afterNext
     };
     window.FirestickBridge.setNextEpisodePayload(JSON.stringify(nextPayload));
@@ -6383,15 +6265,6 @@ $('#p-back-btn').onclick = closeWebPlayer;
 $('#p-play-btn').onclick = () => { const v = $('#web-video'); if (v.paused) { v.play(); $('#p-play-btn').textContent = 'Pause'; } else { v.pause(); $('#p-play-btn').textContent = 'Play'; } };
 $('#p-rw-btn').onclick = () => { $('#web-video').currentTime = Math.max(0, $('#web-video').currentTime - 10); };
 $('#p-fw-btn').onclick = () => { $('#web-video').currentTime += 10; };
-$('#p-skip85-btn').onclick = () => { $('#web-video').currentTime += 85; toast('Skipped +85s'); };
-$('#p-skip-btn').onclick = () => {
-  if (!activeWebPlay?.activeSeg) return;
-  const seg = activeWebPlay.activeSeg;
-  $('#web-video').currentTime = seg.endSec;
-  activeWebPlay.skippedTypes.add(seg.type);
-  $('#p-skip-btn').classList.add('hide');
-  toast(`Skipped ${seg.type} (${seg.source})`);
-};
 $('#p-ext-btn').onclick = () => { if (activeWebPlay?.stream?.url) { navigator.clipboard?.writeText(activeWebPlay.stream.url); toast('Copied stream URL for VLC / IINA'); } };
 $('#p-switch-src-btn').onclick = () => { const it = activeWebPlay?.item; closeWebPlayer(); if (it) { openDetailModal(it); showStreamsDrawer = true; } };
 $('#web-video').ontimeupdate = () => {
@@ -6400,28 +6273,6 @@ $('#web-video').ontimeupdate = () => {
   $('#p-fill').style.width = `${(v.currentTime / v.duration) * 100}%`;
   const fmt = s => `${Math.floor(s/60)}:${String(Math.floor(s%60)).padStart(2,'0')}`;
   $('#p-time').textContent = `${fmt(v.currentTime)} / ${fmt(v.duration)}`;
-
-  // IntroDB / AniSkip skip segment check
-  if (activeWebPlay && Array.isArray(activeWebPlay.skipSegments)) {
-    const t = v.currentTime;
-    const seg = activeWebPlay.skipSegments.find(s => t >= s.startSec && t < s.endSec - 1);
-    const btn = $('#p-skip-btn');
-    if (seg) {
-      if (activeProfile.autoSkip && (seg.type === 'intro' || seg.type === 'recap') && !activeWebPlay.skippedTypes.has(seg.type)) {
-        activeWebPlay.skippedTypes.add(seg.type);
-        v.currentTime = seg.endSec;
-        toast(`Auto-skipped ${seg.type} (${seg.source})`);
-        btn.classList.add('hide');
-      } else {
-        activeWebPlay.activeSeg = seg;
-        btn.textContent = seg.label;
-        btn.classList.remove('hide');
-      }
-    } else {
-      activeWebPlay.activeSeg = null;
-      btn.classList.add('hide');
-    }
-  }
 };
 
 /* =========================================================
