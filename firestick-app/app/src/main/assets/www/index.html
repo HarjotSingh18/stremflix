@@ -4667,6 +4667,72 @@ async function fetchCatalogByLanguage(langObj, mode) {
   return deduped.filter(isKidFriendly);
 }
 
+// Search guesses: forgive typos, missing spaces and short forms, and put the closest title first
+const SEARCH_SHORT_FORMS = { lotr: 'lord of the rings', got: 'game of thrones', hxh: 'hunter x hunter', aot: 'attack on titan', jjk: 'jujutsu kaisen', mha: 'my hero academia', twd: 'the walking dead', sao: 'sword art online', fmab: 'fullmetal alchemist brotherhood', dbz: 'dragon ball z', dbs: 'dragon ball super', opm: 'one punch man', csm: 'chainsaw man', hp: 'harry potter', sw: 'star wars', bb: 'breaking bad', himym: 'how i met your mother', tbbt: 'the big bang theory', b99: 'brooklyn nine nine', iasip: 'its always sunny in philadelphia' };
+const searchNorm = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ'’]/g, '').replace(/&/g, ' and ').replace(/[^a-z0-9]+/g, ' ').trim();
+
+function editDistance(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let older = [], prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) cur[j] = Math.min(cur[j], older[j - 2] + 1); // swapped letters
+    }
+    if (Math.min(...cur) > max) return max + 1;
+    older = prev; prev = cur;
+  }
+  return prev[b.length];
+}
+
+// 100 same title, 75-85 title starts with what was typed, 40-70 every word found (typos allowed), under 20 some words missing
+function titleMatchScore(q, title) {
+  const t = searchNorm(title);
+  if (!q || !t) return 0;
+  const squash = s => s.replace(/^the /, '').replace(/ /g, '');
+  const tq = squash(q), tt = squash(t);
+  if (t === q || tt === tq) return 100;
+  if (tq.length >= 2 && tt.startsWith(tq)) return 85 - Math.min(10, (tt.length - tq.length) / 2);
+  const qw = q.split(' '), tw = t.split(' ');
+  let pts = 0, missing = 0;
+  qw.forEach((w, i) => {
+    // Up to 2 typos in long words, 1 in short ones; the first letter must be right (rarely wrong, and it keeps this fast)
+    const last = i === qw.length - 1, max = w.length >= 6 ? 2 : w.length >= 3 ? 1 : 0;
+    let best = 0;
+    for (const x of tw) {
+      if (x === w) { best = 3; break; }
+      if (x.startsWith(w) && (last || w.length >= 3)) best = Math.max(best, 2);
+      else if (max && x[0] === w[0] && (editDistance(w, x, max) <= max || (last && editDistance(w, x.slice(0, w.length), max) <= max))) best = Math.max(best, 1);
+    }
+    if (best) pts += best; else if (!['the', 'a', 'of', 'and'].includes(w)) missing++;
+  });
+  if (missing) return Math.round(20 * (1 - missing / qw.length));
+  return Math.round(40 + 20 * pts / (3 * qw.length) + 10 * Math.min(1, qw.length / tw.length));
+}
+
+// Titles that contain every typed word come first, in the order the addons rank them (their order follows
+// popularity); titles you watch or saved, then ones from your home rows, go ahead of that. Closeness breaks ties.
+function rankSearchResults(queries, lists, guesses = []) {
+  const qs = queries.map(searchNorm);
+  const mine = new Set([...Object.values(activeProfile?.prog || {}).map(p => p.item?.id), ...Object.values(activeProfile?.list || {}).map(i => i?.id)]);
+  const byId = new Map();
+  const add = (m, pos, minScore) => {
+    if (!m?.id || !isKidFriendly(m)) return;
+    let s = Math.max(...qs.map(x => titleMatchScore(x, m.name)));
+    if (s < minScore) return;
+    if (!m.poster && !m.background) s -= 30; // raw file names from debrid catalogs
+    if (mine.has(m.id) && s >= 40) pos = -2;
+    const old = byId.get(m.id);
+    byId.set(m.id, { m: old?.m || m, s: Math.max(s, old?.s ?? -99), pos: Math.min(pos, old?.pos ?? 99) });
+  };
+  lists.forEach(list => list.forEach((m, i) => add(m, i, 0)));
+  if (qs[0].length >= 3) guesses.forEach(m => add(m, -1, 60));
+  const out = [...byId.values()].sort((a, b) => (b.s >= 40) - (a.s >= 40) || a.pos - b.pos || b.s - a.s);
+  const top = Math.max(0, ...out.map(x => x.s));
+  return { top, items: out.filter(x => top < 40 || x.s > 0).map(x => x.m) };
+}
+
 let searchDebounce = null;
 let searchToken = 0;
 
@@ -4755,15 +4821,25 @@ function renderSearchView(view) {
     const hd = right.querySelector('#search-heading');
     if (hd) hd.textContent = `Searching "${q}"…`;
 
-    const defs = getCatalogDefs(null, true).slice(0, 3);
-    const batches = await Promise.all(defs.map(d => fetchAddonCatalog(d.addon, d.type, d.id, `search=${encodeURIComponent(q)}`)));
-    if (myTok !== searchToken) return;
-    const seen = new Set();
-    const merged = [];
-    for (const m of batches.flat().filter(isKidFriendly)) {
-      if (!seen.has(m.id)) { seen.add(m.id); merged.push(m); }
+    // Every catalog that takes a search, including search-only ones
+    const defs = state.addons.filter(a => a.enabled && Array.isArray(a.manifest?.catalogs)).flatMap(a => a.manifest.catalogs
+      .filter(c => (c.extra || []).some(e => e.name === 'search') || (c.extraSupported || []).includes('search'))
+      .filter(c => !(c.extra || []).some(e => e.isRequired && e.name !== 'search'))
+      .map(c => ({ addon: a, type: c.type, id: c.id }))).slice(0, 6);
+    const fetchAll = qs => Promise.all(qs.flatMap(x => defs.map(d => fetchAddonCatalog(d.addon, d.type, d.id, `search=${encodeURIComponent(x)}`))));
+    const queries = [SEARCH_SHORT_FORMS[searchNorm(q)] || q];
+    // Titles already on screen elsewhere or in Continue Watching and My List catch typos the addons miss
+    const guesses = [...Object.values(activeProfile?.prog || {}).map(p => p.item), ...Object.values(activeProfile?.list || {}), ...[...cacheCatalog.values()].flatMap(e => e?.metas || []).filter(isRealTitle)];
+    let lists = await fetchAll(queries);
+    let ranked = rankSearchResults(queries, lists, guesses);
+    const words = q.split(/\s+/);
+    if ((ranked.top < 40 || ranked.items.length < 5) && words.length > 1) {
+      // Little or nothing matched every word: one is probably misspelt, so search without the first and without the last
+      lists = lists.concat(await fetchAll([words.slice(0, -1).join(' '), words.slice(1).join(' ')]));
+      ranked = rankSearchResults(queries, lists, guesses);
     }
-    renderResultCards(`Results for "${q}"`, merged);
+    if (myTok !== searchToken) return;
+    renderResultCards(`Results for "${q}"`, ranked.items);
   };
 
   const trigger = () => {
