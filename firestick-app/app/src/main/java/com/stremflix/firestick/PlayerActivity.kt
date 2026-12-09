@@ -363,7 +363,7 @@ class PlayerActivity : AppCompatActivity() {
             .setTrackSelector(trackSelector)
             .setMediaSourceFactory(DefaultMediaSourceFactory(ResolvingDataSource.Factory(dsFactory) { spec ->
                 spec.withUri(Uri.parse(StreamLinks.resolve(spec.uri.toString())))
-            }).setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
+            }).setSubtitleParserFactory(AssDrawings.parserFactory()).setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
                 // An early link may have expired: drop it and ask the addon again at once
                 override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo) =
                     if (StreamLinks.forget(streamUrl)) 0L else super.getRetryDelayMsFor(info)
