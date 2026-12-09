@@ -2460,6 +2460,29 @@ function extractTitleTokens(str) {
     .filter(w => w.length >= 3 && !TITLE_STOP_WORDS.has(w));
 }
 
+// The words between a show's name and the episode number: "Show - Arc Name - 18" gives ["arc", "name"], "Show II - 18" gives ["ii"].
+// null when the name isn't there (romaji titles), so nothing can be said.
+const NOT_ARC_WORDS = /^(dub|dubbed|sub|subbed|subs|dual|multi|audio|eng|english|uncensored|uncut|remastered|bdrip|web|episode)$/;
+function wordsAfterTitle(text, titleTokens) {
+  const words = text.toLowerCase().replace(/\[[^\]]*\]|\([^)]*\)/g, ' ').replace(/['’`]/g, '').split(/[^a-z0-9]+/);
+  const at = titleTokens.map(t => words.indexOf(t));
+  if (!at.length || at.includes(-1)) return null;
+  return words.slice(Math.max(...at) + 1).filter(w =>
+    /^(0?[2-9]|ii|iii|iv|v|vi)$/.test(w) || (w.length >= 3 && !TITLE_STOP_WORDS.has(w) && !NOT_ARC_WORDS.test(w)));
+}
+
+// Season 1 goes by the bare show name, so "Show - Arc Name - 18" is a later season's episode 18,
+// unless the sources tagged S01 use those words too ("Demon Slayer Kimetsu no Yaiba S01E05").
+function rejectLaterArcs(streams) {
+  const sure = streams.filter(s => s.arcWords && (s.seasonTagged || !s.arcWords.length));
+  if (!sure.length) return;
+  const known = new Set(sure.flatMap(s => s.arcWords));
+  for (const s of streams) {
+    if (s.seasonTagged || !s.arcWords?.some(w => !known.has(w))) continue;
+    Object.assign(s, { episodeMatch: 'mismatch', isWrongEpisode: true, verifiedMatch: false });
+  }
+}
+
 function stripTechNoise(str) {
   return String(str || '')
     .replace(/\[[0-9A-Fa-f]{8}\]/g, ' ') // Anime CRC32 hashes
@@ -2509,6 +2532,7 @@ function verifyStreamMatch(st, item, season, episode, absEp) {
   // 3) Series / Anime Season + Episode Verification
   let episodeMatch = 'neutral'; // 'exact' | 'neutral' | 'mismatch'
   let isWrongEpisode = false;
+  let arcWords = null, seasonTagged = false; // season 1 only, see rejectLaterArcs
   if (item?.type === 'series' && season != null && episode != null) {
     const reqSe = Number(season);
     const reqEp = Number(episode);
@@ -2544,13 +2568,18 @@ function verifyStreamMatch(st, item, season, episode, absEp) {
       if (fileSeEp) {
         episodeMatch = fileSeEp;
         if (fileSeEp === 'mismatch') isWrongEpisode = true;
+        else if (reqSe === 1) {
+          seasonTagged = true;
+          arcWords = wordsAfterTitle(cleanFile.split(/\bS?\d{1,2}\s*[._ -]*[EX]\d/i)[0], titleTokens);
+        }
       } else {
         // B) Check anime standalone episode pattern on the actual filename:
         //    e.g. "[SubsPlease] Blue Box - 05 (1080p).mkv", "Ep 05", "Episode 5", "#05"
         const noYearsFile = cleanFile.replace(/\b(19\d{2}|20\d{2})\b/g, ' ');
         const epMatches = [
-          ...noYearsFile.matchAll(/(?:\s-\s|_\s*-\s*_|\bEp\.?\s*|\bEpisode\s+|#)(\d{1,4})(?:\s*[-~]\s*(\d{1,4}))?(?=\s*(?:v\d|END|FIN|\(|\[|\.|_|-|\s|$))/gi)
+          ...noYearsFile.matchAll(/(?:\s-\s|_\s*-\s*_|\bEp\.?\s*|\bEpisode\s+|#)(\d{1,4})(?:\s*[-~]\s*(\d{1,4}))?(?=\s*(?:v\d|END|FIN|\(|\[|\.(?!\d)|_|-|\s|$))/gi)
         ].map(m => ({
+          at: m.index,
           ep1: parseInt(m[1], 10),
           ep2: m[2] ? parseInt(m[2], 10) : parseInt(m[1], 10)
         })).filter(x => x.ep1 > 0 && x.ep1 < 2500 && (x.ep2 - x.ep1) <= 3);
@@ -2559,7 +2588,7 @@ function verifyStreamMatch(st, item, season, episode, absEp) {
           // Also check if filename explicitly tags a different season like "S02" / "Season 2" / "2nd Season"
           const explicitSeMatch = noYearsFile.match(/\b(?:S(\d{1,2})|Season\s*(\d{1,2})|(\d)(?:nd|rd|th)\s+Season)\b/i);
           const explicitSe = explicitSeMatch ? parseInt(explicitSeMatch[1] || explicitSeMatch[2] || explicitSeMatch[3], 10) : null;
-          const hit = epMatches.some(x => {
+          const hit = epMatches.find(x => {
             if (explicitSe != null && explicitSe !== reqSe) {
               // Only allow if explicitSe === 1 and it's using absolute episode numbering!
               return Boolean(absEp && explicitSe === 1 && absEp >= x.ep1 && absEp <= x.ep2);
@@ -2568,6 +2597,7 @@ function verifyStreamMatch(st, item, season, episode, absEp) {
           });
           episodeMatch = hit ? 'exact' : 'mismatch';
           if (!hit) isWrongEpisode = true;
+          else if (reqSe === 1 && explicitSe == null) arcWords = wordsAfterTitle(noYearsFile.slice(0, hit.at), titleTokens);
         } else {
           // C) Fallback: check fullHeader for SxxEyy if filename itself didn't have one
           const fullSeEp = checkSeEp(cleanFull);
@@ -2589,6 +2619,8 @@ function verifyStreamMatch(st, item, season, episode, absEp) {
     isWrongEpisode,
     isWrongYear,
     verifiedMatch,
+    arcWords,
+    seasonTagged,
     displayFileName: videoFileLine.replace(/^.*\//, '').slice(0, 92)
   };
 }
@@ -2630,6 +2662,7 @@ async function fetchStreams(item, season = null, episode = null) {
   }));
 
   let flat = results.flat().filter(s => s.url || s.infoHash);
+  rejectLaterArcs(flat);
   // Drop CAM/TS junk; only filter out foreign-only dubs when NOT explicitly browsing a non-English language
   const wantsNonEng = Boolean(langOv && langOv.iso !== 'en');
   const clean = flat.filter(s => !s.isCam && (wantsNonEng || !s.isForeignOnly));
