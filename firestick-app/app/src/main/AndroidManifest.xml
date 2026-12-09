@@ -8,11 +8,12 @@
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
+    <!-- Fire TV ignores the banner for sideloaded apps and squeezes android:icon into a square, so keep it square. It also keeps the first icon it saw: to change it, reinstall with "pm uninstall -k" and restart. -->
     <application
         android:allowBackup="true"
         android:banner="@drawable/tv_banner"
         android:hardwareAccelerated="true"
-        android:icon="@mipmap/ic_launcher"
+        android:icon="@drawable/app_icon"
         android:roundIcon="@mipmap/ic_launcher"
         android:label="StremFlix"
         android:supportsRtl="true"
@@ -24,7 +25,7 @@
             android:banner="@drawable/tv_banner"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden|keyboard|navigation"
             android:exported="true"
-            android:icon="@mipmap/ic_launcher"
+            android:icon="@drawable/app_icon"
             android:launchMode="singleTask"
             android:screenOrientation="landscape">
             <intent-filter>

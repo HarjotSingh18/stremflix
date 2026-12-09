@@ -309,28 +309,6 @@ img, svg { display: block; }
 .gate-showcase-meta { font-size: 13.5px; font-weight: 600; color: rgba(255,255,255,0.9); text-shadow: 0 2px 10px rgba(0,0,0,0.9); }
 .gate-showcase-sub { font-size: 13px; font-weight: 700; color: #ffffff; text-shadow: 0 2px 10px rgba(0,0,0,0.9); }
 
-/* Netflix 2026 Floating Focused-Row Spotlight Dock (Zero Layout Reflow / 60fps GPU!) */
-#tv-focus-dock {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 32;
-  padding: 26px var(--safe-x) 16px;
-  background: linear-gradient(0deg, rgba(10,10,13,0.97) 0%, rgba(10,10,13,0.84) 56%, rgba(10,10,13,0) 100%);
-  pointer-events: none;
-  opacity: 0; transform: translateY(12px);
-  transition: opacity 0.2s var(--ease-tv), transform 0.22s var(--ease-tv);
-}
-#tv-focus-dock.show { opacity: 1; transform: translateY(0); }
-.tfd-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 3px; }
-.tfd-title { font-size: 15.5px; font-weight: 800; color: #ffffff; letter-spacing: -0.01em; }
-.tfd-meta { font-size: 12.5px; font-weight: 600; color: rgba(255,255,255,0.78); }
-.tfd-badge {
-  font-size: 10.5px; font-weight: 800; padding: 2px 7px; border-radius: 4px;
-  background: var(--red); color: #fff; text-transform: uppercase; letter-spacing: 0.03em;
-}
-.tfd-desc {
-  font-size: 12.5px; line-height: 1.38; color: rgba(255,255,255,0.68); max-width: 560px;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
-}
-
 /* =========================================================
    MAIN APP SHELL (Netflix 2026 Firestick TV Layout)
    ========================================================= */
@@ -1448,14 +1426,6 @@ img, svg { display: block; }
   </header>
 
   <main id="main-view"></main>
-  <div id="tv-focus-dock" aria-hidden="true">
-    <div class="tfd-head">
-      <span class="tfd-title" id="tfd-title"></span>
-      <span class="tfd-meta" id="tfd-meta"></span>
-      <span class="tfd-badge hide" id="tfd-badge"></span>
-    </div>
-    <p class="tfd-desc" id="tfd-desc"></p>
-  </div>
 </div>
 
 <div id="hover-card" class="hide" role="region" aria-label="Quick preview"></div>
@@ -3547,7 +3517,6 @@ window.addEventListener('scroll', () => $('#topbar').classList.toggle('scrolled'
 function switchTab(tab, fromNavFocus = false) {
   if (tab === activeTab && tab !== 'seeall') return;
   hideHoverCard();
-  hideTvFocusDock();
   $('#profile-dropdown')?.classList.add('hide');
   activeTab = tab;
   activeGenre = 'All Genres';
@@ -3823,7 +3792,6 @@ const TMDB_TV_GENRES = { Romance: 10749, Action: 10759, Comedy: 35, 'Sci-Fi': 10
 
 function openSurpriseMeModal() {
   hideHoverCard();
-  hideTvFocusDock();
   const from = document.activeElement;
   lastFocusedBeforeModal = from.closest('#profile-dropdown') ? $('#profile-chip-btn') : from;
   surpriseState = { preset: -1, type: activeProfile.kid ? 'movie' : 'any', genre: activeProfile.kid ? 'Family' : 'Any', queryHint: '', minRating: 7.0, result: null, loading: false };
@@ -4300,7 +4268,6 @@ const AMBIENT_PALETTE = [
   'rgba(168, 92, 30, 0.26)'
 ];
 let __ambientTimer = null;
-let __dockTimer = null;
 let __lastAmbientColor = '';
 
 function setAmbientForItem(item) {
@@ -4308,44 +4275,14 @@ function setAmbientForItem(item) {
   let h = 0;
   for (let i = 0; i < item.name.length; i++) h = (h * 31 + item.name.charCodeAt(i)) >>> 0;
   const nextCol = AMBIENT_PALETTE[h % AMBIENT_PALETTE.length];
-  if (nextCol === __lastAmbientColor) return;
   clearTimeout(__ambientTimer);
+  if (nextCol === __lastAmbientColor) return;
   // Update ONLY the isolated #ambient-bg layer (NEVER mutate :root CSS vars which invalidates 2,000+ DOM nodes!)
   __ambientTimer = setTimeout(() => {
     __lastAmbientColor = nextCol;
     const bg = $('#ambient-bg');
     if (bg) bg.style.background = `radial-gradient(ellipse 85% 65% at 55% 0%, ${nextCol} 0%, rgba(16,16,18,0) 76%)`;
   }, 160);
-}
-function showTvFocusDock(item, opts = {}) {
-  if (!item) return;
-  clearTimeout(__dockTimer);
-  // Debounce text layout updates slightly so rapid D-pad holding runs zero DOM writes mid-glide!
-  __dockTimer = setTimeout(() => {
-    const dock = $('#tv-focus-dock');
-    if (!dock || !document.activeElement?.closest('.shelf')) return;
-    $('#tfd-title').textContent = item.name || '';
-    const parts = [
-      item.type === 'series' ? 'Show' : 'Movie',
-      ...(item.genres || []).slice(0, 2),
-      item.year || '',
-      item.imdbRating ? `IMDb ${item.imdbRating}` : ''
-    ].filter(Boolean);
-    $('#tfd-meta').textContent = parts.join(' • ');
-    const badge = $('#tfd-badge');
-    const newEpInfo = activeProfile?.newEpisodes?.[item.id];
-    const hasNew = Boolean(newEpInfo && !isEpisodeWatched(item.id, newEpInfo.s, newEpInfo.ep));
-    const badgeTxt = hasNew ? 'New Episode' : opts.top10 ? `Top ${opts.rank} Today` : '';
-    badge.textContent = badgeTxt;
-    badge.classList.toggle('hide', !badgeTxt);
-    $('#tfd-desc').textContent = item.description || '';
-    dock.classList.add('show');
-    setAmbientForItem(item);
-  }, 85);
-}
-function hideTvFocusDock() {
-  clearTimeout(__dockTimer);
-  $('#tv-focus-dock')?.classList.remove('show');
 }
 
 function createCard(item, opts = {}) {
@@ -4393,7 +4330,7 @@ function createCard(item, opts = {}) {
   }
   if (!opts.portrait) {
     btn.addEventListener('focus', () => {
-      if (btn.closest('.shelf')) showTvFocusDock(item, opts);
+      if (btn.closest('.shelf')) setAmbientForItem(item);
     });
   }
   // Skip mouse-only hover pop-out listeners on Firestick TV (saves hundreds of listeners & timers!)
@@ -5490,7 +5427,6 @@ function syncDetailMenuScroll(focusedBtn) {
 function renderDetailModal() {
   const item = openModalFullMeta;
   if (!item) return;
-  hideTvFocusDock();
   const g = activeProfile.prog[item.id];
   const isSeries = item.type === 'series';
   const seasonsMap = getSeasonsMap(item);
@@ -6424,7 +6360,6 @@ function focusTvEl(el) {
     return;
   }
 
-  if (!el.closest('.shelf')) hideTvFocusDock();
 
   const track = el.closest('.shelf-track');
   if (track && IS_NATIVE_FIRESTICK) slideRow(track, el);
