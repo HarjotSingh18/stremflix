@@ -843,7 +843,7 @@ img, svg { display: block; }
 }
 .surprise-left { display: flex; flex-direction: column; padding: 30px 0 30px var(--safe-x); }
 .surprise-left h2 { font-size: 25px; font-weight: 700; letter-spacing: -0.01em; margin-bottom: 16px; }
-.surprise-presets { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-bottom: 20px; }
+.surprise-presets { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin-bottom: 20px; }
 .surprise-preset-btn {
   min-height: 52px; padding: 8px 11px; border-radius: 8px; background: rgba(255,255,255,0.09);
   border: 2px solid transparent; text-align: left; font-size: 13.5px; font-weight: 700; line-height: 1.22; color: #f5f5f5;
@@ -3803,7 +3803,7 @@ function openHomeRowEditor() {
 
 /* =========================================================
    SMART "SURPRISE ME / PLAY SOMETHING" PICKER
-   (Random Anime, Romance Anime, Disney Movie, Custom Mix)
+   (moods such as Random Anime, Disney or Pixar, or your own filters)
    ========================================================= */
 let surpriseState = { type: 'any', genre: 'Any', queryHint: '', minRating: 7.0, result: null, loading: false };
 
@@ -3811,17 +3811,26 @@ const SURPRISE_PRESETS = [
   { label: 'Anything Great',    type: 'any',    genre: 'Any',       queryHint: '',        minRating: 7.2 },
   { label: 'Random Anime',      type: 'anime',  genre: 'Any',       queryHint: '',        minRating: 7.2 },
   { label: 'Binge-Worthy TV',   type: 'series', genre: 'Any',       queryHint: '',        minRating: 7.8 },
-  { label: 'Disney & Pixar',    type: 'movie',  genre: 'Family',    queryHint: 'disney',  minRating: 6.8 },
-  { label: 'Action & Thriller', type: 'movie',  genre: 'Action',    queryHint: '',        minRating: 7.0 },
-  { label: 'Feel-Good Comedy',  type: 'any',    genre: 'Comedy',    queryHint: '',        minRating: 7.0 },
-  { label: 'Sci-Fi & Mystery',  type: 'any',    genre: 'Sci-Fi',    queryHint: '',        minRating: 7.0 },
+  { label: 'Disney',            type: 'movie',  genre: 'Family',    queryHint: 'disney',  minRating: 6.5 },
+  { label: 'Pixar',             type: 'movie',  genre: 'Animation', queryHint: 'pixar',   minRating: 6.5 },
+  { label: 'Action & Thriller', type: 'movie',  genre: 'Action',    queryHint: 'action',  minRating: 7.0 },
+  { label: 'Feel-Good Comedy',  type: 'any',    genre: 'Comedy',    queryHint: 'feelgood', minRating: 7.0 },
+  { label: 'Sci-Fi & Mystery',  type: 'any',    genre: 'Sci-Fi',    queryHint: 'scifi',   minRating: 7.0 },
   { label: 'Late-Night Horror', type: 'any',    genre: 'Horror',    queryHint: '',        minRating: 6.5 }
 ];
 
 let __recentSurpriseIds = [];
 
 const TMDB_MOVIE_GENRES = { Romance: 10749, Action: 28, Comedy: 35, 'Sci-Fi': 878, Fantasy: 14, Horror: 27, Mystery: 9648, Drama: 18, Animation: 16, Family: 10751 };
-const TMDB_TV_GENRES = { Romance: 10749, Action: 10759, Comedy: 35, 'Sci-Fi': 10765, Fantasy: 10765, Horror: 9648, Mystery: 9648, Drama: 18, Animation: 16, Family: 10751 };
+const TMDB_TV_GENRES = { Romance: 10749, Action: 10759, Comedy: 35, 'Sci-Fi': 10765, Fantasy: 10765, Mystery: 9648, Drama: 18, Animation: 16, Family: 10751 };
+// What a preset asks TMDB for beyond its genre chip. Disney leaves Pixar out; both skip shorts through the runtime limit.
+const SURPRISE_HINTS = {
+  disney: { movie: { with_companies: '2|6125', without_companies: '3', with_genres: '10751' } },
+  pixar: { movie: { with_companies: '3' } },
+  action: { movie: { with_genres: '28|53' }, tv: { with_genres: '10759|80' } },
+  feelgood: { movie: { with_genres: '35', without_genres: '27,53,80' }, tv: { with_genres: '35', without_genres: '80' } },
+  scifi: { movie: { with_genres: '878|9648' }, tv: { with_genres: '10765|9648' } }
+};
 
 function openSurpriseMeModal() {
   hideHoverCard();
@@ -3929,41 +3938,56 @@ function renderSurpriseModal(fresh = false) {
 
 async function fetchTmdbSurprisePool(type, genre, queryHint, minRating) {
   if (!state.tmdbApiKey) return [];
-  const key = encodeURIComponent(state.tmdbApiKey);
-  const page = 1 + Math.floor(Math.random() * 4);
   const minVote = Math.max(0, Number(minRating) || 0);
-  const urls = [];
+  const day = n => new Date(Date.now() - n * 864e5).toISOString().slice(0, 10);
+  const kids = Boolean(activeProfile?.kid);
+  const queries = [];
+  // Each kind is asked twice: what is popular now, and what most people have rated (well-known older picks)
+  const ask = (kind, params, isAnime = false) => {
+    const base = kind === 'movie'
+      ? { 'primary_release_date.lte': day(90), 'with_runtime.gte': 60, 'vote_count.gte': 150 } // out of cinemas, no shorts
+      : { 'first_air_date.lte': day(0), 'vote_count.gte': isAnime ? 40 : 150 };
+    // Talk, news, reality and soap shows are never a good random pick; kids' shows only for kids
+    const skip = kind === 'tv' && !isAnime ? [kids ? '' : '10762', '10763', '10764', '10766', '10767'].filter(Boolean) : [];
+    const p = { ...base, 'vote_average.gte': minVote, ...params };
+    if (skip.length || p.without_genres) p.without_genres = [...skip, ...(p.without_genres ? p.without_genres.split(',') : [])].join(',');
+    for (const [sort, pages] of [['popularity.desc', 5], ['vote_count.desc', 8]])
+      queries.push({ kind, isAnime, params: { ...p, sort_by: sort }, page: 1 + Math.floor(Math.random() * pages) });
+  };
 
-  if (queryHint === 'disney') {
-    urls.push({ kind: 'movie', url: `https://api.themoviedb.org/3/discover/movie?api_key=${key}&with_companies=2|3&sort_by=popularity.desc&vote_average.gte=${minVote}&vote_count.gte=150&page=${1 + Math.floor(Math.random() * 3)}` });
-  } else if (type === 'anime') {
-    const extraG = (genre !== 'Any' && genre !== 'Anime' && TMDB_TV_GENRES[genre]) ? `,${TMDB_TV_GENRES[genre]}` : '';
-    const langQ = '&with_original_language=ja';
-    urls.push({ kind: 'tv', isAnime: true, url: `https://api.themoviedb.org/3/discover/tv?api_key=${key}&with_genres=16${extraG}${langQ}&sort_by=popularity.desc&vote_average.gte=${minVote}&vote_count.gte=40&page=${page}` });
-    urls.push({ kind: 'tv', isAnime: true, url: `https://api.themoviedb.org/3/discover/tv?api_key=${key}&with_genres=16${extraG}${langQ}&sort_by=vote_average.desc&vote_average.gte=${Math.max(minVote, 7.2)}&vote_count.gte=80&page=${1 + Math.floor(Math.random() * 3)}` });
+  const hint = SURPRISE_HINTS[queryHint];
+  if (type === 'anime') {
+    const g = genre !== 'Any' && TMDB_TV_GENRES[genre] ? `,${TMDB_TV_GENRES[genre]}` : '';
+    ask('tv', { with_genres: `16${g}`, with_original_language: 'ja' }, true);
   } else {
-    const kinds = type === 'any' ? ['movie', 'tv'] : [type === 'series' ? 'tv' : 'movie'];
+    const kinds = (type === 'any' ? ['movie', 'tv'] : [type === 'series' ? 'tv' : 'movie']).filter(k => !hint || hint[k]);
     for (const kind of kinds) {
-      const gMap = kind === 'tv' ? TMDB_TV_GENRES : TMDB_MOVIE_GENRES;
-      const gId = genre !== 'Any' && gMap[genre] ? `&with_genres=${gMap[genre]}` : '';
-      const kidFilter = activeProfile?.kid ? '&with_genres=16,10751' : '';
-      urls.push({ kind, url: `https://api.themoviedb.org/3/discover/${kind}?api_key=${key}${gId || kidFilter}&sort_by=popularity.desc&vote_average.gte=${minVote}&vote_count.gte=180&page=${page}` });
+      if (hint) { ask(kind, hint[kind]); continue; }
+      if (kind === 'tv' && genre === 'Horror') { ask(kind, { with_keywords: '315058' }); continue; } // TMDB has no horror genre for shows
+      const gId = genre !== 'Any' ? (kind === 'tv' ? TMDB_TV_GENRES : TMDB_MOVIE_GENRES)[genre] : null;
+      ask(kind, gId ? { with_genres: gId } : kids ? { with_genres: '16|10751' } : {});
     }
   }
 
   const rawPool = [];
-  await Promise.all(urls.map(async u => {
+  const get = async (q, page) => {
+    const qs = new URLSearchParams({ api_key: state.tmdbApiKey, ...q.params, page }).toString().replace(/%7C/g, '|');
+    const r = await stremioFetch(`https://api.themoviedb.org/3/discover/${q.kind}?${qs}`, { timeout: 5500 });
+    return r.ok ? (await r.json()).results || [] : [];
+  };
+  await Promise.all(queries.map(async q => {
     try {
-      const r = await stremioFetch(u.url, { timeout: 5500 });
-      if (!r.ok) return;
-      const results = (await r.json()).results || [];
+      let results = await get(q, q.page);
+      if (!results.length && q.page > 1) results = await get(q, 1); // small lists such as Pixar have few pages
       for (const t of results) {
         if (!t.backdrop_path && !t.poster_path) continue;
-        rawPool.push({ ...t, _kind: u.kind, _isAnime: Boolean(u.isAnime) });
+        if (q.kind === 'tv' && !q.isAnime && t.original_language === 'ja' && t.genre_ids?.includes(16)) continue; // anime has its own button
+        rawPool.push({ ...t, _kind: q.kind, _isAnime: q.isAnime });
       }
     } catch {}
   }));
-  return rawPool;
+  const seen = new Set();
+  return rawPool.filter(t => !seen.has(t._kind + t.id) && seen.add(t._kind + t.id));
 }
 
 async function runSurpriseRoll(autoPlay) {
@@ -3974,9 +3998,9 @@ async function runSurpriseRoll(autoPlay) {
   // Back was pressed while it was looking: do not reopen the screen or start playing
   const left = () => s !== surpriseState || $('#modal-backdrop').classList.contains('hide') || !$('.surprise-screen');
   const { type, genre, queryHint, minRating } = surpriseState;
-  const watchedSet = new Set(activeProfile?.taste?.watchedIds || []);
+  const watchedSet = new Set([...(activeProfile?.taste?.watchedIds || []), ...Object.keys(activeProfile?.prog || {})]);
 
-  // 1) Primary: High-accuracy TMDB Discover query (strictly enforces Anime, Disney/Pixar, Genre, Rating!)
+  // 1) Primary: TMDB Discover, which can filter by studio, genre and rating
   let winner = null;
   const tmdbPool = await fetchTmdbSurprisePool(type, genre, queryHint, minRating);
   const freshTmdb = tmdbPool.filter(t => !__recentSurpriseIds.includes(`tmdb:${t.id}`));
