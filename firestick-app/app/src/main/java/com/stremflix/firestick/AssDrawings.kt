@@ -15,7 +15,7 @@ object AssDrawings {
     private val DRAW_TAG = Regex("""\\p(\d+)""")
 
     fun strip(text: String): String {
-        if (!DRAW_TAG.containsMatchIn(text)) return text
+        if (!text.contains("\\p") || !DRAW_TAG.containsMatchIn(text)) return text
         return text.lineSequence().joinToString("\n") { line ->
             val out = StringBuilder(line.length)
             var drawing = false // drawing mode lasts until {\p0} or the end of the line
@@ -39,17 +39,27 @@ object AssDrawings {
     fun parserFactory(base: SubtitleParser.Factory = DefaultSubtitleParserFactory()) = object : SubtitleParser.Factory by base {
         override fun create(format: Format): SubtitleParser {
             val parser = base.create(format)
-            return if (format.sampleMimeType == MimeTypes.TEXT_SSA) Cleaning(parser) else parser
+            return SafeParser(parser, stripAssDrawings = format.sampleMimeType == MimeTypes.TEXT_SSA)
         }
     }
 
-    private class Cleaning(private val parser: SubtitleParser) : SubtitleParser {
+    private class SafeParser(private val parser: SubtitleParser, private val stripAssDrawings: Boolean) : SubtitleParser {
         override fun parse(data: ByteArray, offset: Int, length: Int, outputOptions: SubtitleParser.OutputOptions, output: Consumer<CuesWithTiming>) {
-            val raw = String(data, offset, length, Charsets.UTF_8)
-            val clean = strip(raw)
-            if (clean === raw) return parser.parse(data, offset, length, outputOptions, output)
-            val bytes = clean.toByteArray(Charsets.UTF_8)
-            parser.parse(bytes, 0, bytes.size, outputOptions, output)
+            try {
+                if (stripAssDrawings) {
+                    val raw = String(data, offset, length, Charsets.UTF_8)
+                    val clean = strip(raw)
+                    if (clean !== raw) {
+                        val bytes = clean.toByteArray(Charsets.UTF_8)
+                        parser.parse(bytes, 0, bytes.size, outputOptions, output)
+                        return
+                    }
+                }
+                parser.parse(data, offset, length, outputOptions, output)
+            } catch (_: RuntimeException) {
+                // Media3 1.5.1 SsaParser throws IllegalStateException on zero-duration ASS cues (start==end),
+                // crashing MatroskaExtractor even when subtitles are OFF. Skip the malformed cue instead.
+            }
         }
 
         override fun reset() = parser.reset()

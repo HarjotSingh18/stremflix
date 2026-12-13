@@ -2,7 +2,7 @@
 // "Show - Arc Name - 18" must not be taken for season 1, episode 18.
 const fs = require('fs'), path = require('path'), assert = require('assert');
 const src = fs.readFileSync(path.join(__dirname, '../app/src/main/assets/www/index.html'), 'utf8');
-const fn = n => { const i = src.search(new RegExp(`^function ${n}\\(`, 'm')); assert(i > 0, n); return src.slice(i, src.indexOf('\n}\n', i) + 3); };
+const fn = n => { const m = src.match(new RegExp(`^( *)function ${n}\\([^]*?\n\\1}\n`, 'm')); assert(m, n); return m[0]; };
 const line = a => { const i = src.indexOf(a); assert(i > 0, a); return src.slice(i, src.indexOf('\n', i)); };
 const { verifyStreamMatch, rejectLaterArcs } = new Function(`${line('const TITLE_STOP_WORDS')}\n${line('const NOT_ARC_WORDS')}
   ${['extractTitleTokens', 'wordsAfterTitle', 'rejectLaterArcs', 'stripTechNoise', 'verifyStreamMatch'].map(fn).join('\n')}

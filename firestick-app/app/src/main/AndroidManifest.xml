@@ -16,6 +16,7 @@
         android:icon="@drawable/app_icon"
         android:roundIcon="@mipmap/ic_launcher"
         android:label="StremFlix"
+        android:largeHeap="true"
         android:supportsRtl="true"
         android:theme="@style/Theme.StremFlix"
         android:usesCleartextTraffic="true">

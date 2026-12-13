@@ -66,6 +66,17 @@ You need JDK 17 or newer and the Android SDK (platform 35).
 
 Release builds are signed with your computer's debug key. That is fine for your own devices, but not for a store.
 
+### iPhone, iPad and Mac
+
+The same page runs in a small Apple app that opens videos in Outplayer, Infuse, VLC or IINA, or in its own basic player. You need Xcode.
+
+1. Copy your `keys.js` next to the page in `apple-app/StremFlix/Resources/www/`. Git ignores it there too.
+2. Open `apple-app/StremFlix.xcodeproj`, choose your own team under **Signing & Capabilities**, and run it.
+
+`index.html` is kept in both apps, so copy it across when you change it.
+
+Don't share a built app: your TMDB key is inside it.
+
 ## First run
 
 Choose **Sync Stremio** on the profile screen to bring in the addons from your Stremio account, or install one by its manifest address. Without a stream addon you can browse, but not play.
@@ -78,6 +89,7 @@ Choose **Sync Stremio** on the profile screen to bring in the addons from your S
 | [`MainActivity.kt`](firestick-app/app/src/main/java/com/stremflix/firestick/MainActivity.kt) | Shows that page in a WebView and connects it to the network and the player |
 | [`PlayerActivity.kt`](firestick-app/app/src/main/java/com/stremflix/firestick/PlayerActivity.kt) | The video player and its controls |
 | [`StreamLinks.kt`](firestick-app/app/src/main/java/com/stremflix/firestick/StreamLinks.kt) | Fetches video links ahead of time |
+| [`apple-app`](apple-app/StremFlix) | The iPhone, iPad and Mac app around the same page |
 
 ## Good to know
 

@@ -4,8 +4,10 @@ local.properties
 *.jks
 *.keystore
 
-# Built files
+# Built files (the apps contain the TMDB key)
 *.apk
+*.ipa
+*.app/
 build/
 .gradle/
 .kotlin/
@@ -19,3 +21,4 @@ build/
 .DS_Store
 .idea/
 *.iml
+xcuserdata/

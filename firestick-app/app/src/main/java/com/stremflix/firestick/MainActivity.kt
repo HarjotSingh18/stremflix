@@ -41,6 +41,12 @@ class MainActivity : AppCompatActivity() {
             wv.post { wv.evaluateJavascript(js, null) }
         }
 
+        fun requestNextEpisodePrefetch(itemId: String, season: Int, episode: Int) {
+            val wv = activeWebView?.get() ?: return
+            val js = "window.__prefetchNextEpisodeForPlayer && window.__prefetchNextEpisodeForPlayer(${JSONObject.quote(itemId)}, $season, $episode);"
+            wv.post { wv.evaluateJavascript(js, null) }
+        }
+
         fun rateFromPlayer(itemId: String, rating: String) {
             val wv = activeWebView?.get() ?: return
             wv.post { wv.evaluateJavascript("window.__rateFromPlayer(${JSONObject.quote(itemId)}, ${JSONObject.quote(rating)});", null) }
@@ -81,7 +87,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView = WebView(this).apply {
-            setBackgroundColor(Color.parseColor("#141414"))
+            setBackgroundColor(Color.BLACK)
             isFocusable = true
             isFocusableInTouchMode = true
             settings.apply {
@@ -139,10 +145,12 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchKeyEvent(event)
     }
 
-    /** The loading screen as it looks now: the player opens with the same picture, so the switch cannot be seen. */
+    /** The loading screen as it looks now (half-res RGB_565 = 1MB instead of 8MB for 4x faster GPU copy). */
     private fun copyScreen(done: (Bitmap?) -> Unit) {
+        val w = (window.decorView.width / 2).coerceAtLeast(1)
+        val h = (window.decorView.height / 2).coerceAtLeast(1)
         val bmp = try {
-            Bitmap.createBitmap(window.decorView.width, window.decorView.height, Bitmap.Config.ARGB_8888).also { b ->
+            Bitmap.createBitmap(w, h, Bitmap.Config.RGB_565).also { b ->
                 PixelCopy.request(window, b, { result -> done(b.takeIf { result == PixelCopy.SUCCESS }) }, Handler(Looper.getMainLooper()))
             }
         } catch (_: IllegalArgumentException) { null } // nothing on screen to copy
@@ -205,24 +213,30 @@ class MainActivity : AppCompatActivity() {
                         return@runOnUiThread
                     }
 
+                    val headersObj = obj.optJSONObject("headers")
+                    val hasProxyHeaders = headersObj != null && headersObj.length() > 0
+                    // Cancel any passive prewarms and immediately start priority fast-start prefetch for the chosen stream!
+                    StreamLinks.cancelPassive()
+                    if (url.isNotBlank() && !hasProxyHeaders) {
+                        StreamLinks.prepare(url, AppHttp.media(), ioExecutor)
+                    }
+
                     val intent = Intent(this@MainActivity, PlayerActivity::class.java).apply {
                         putExtra("payload", payloadJson)
                     }
                     PlayerActivity.prefetchedNextPayload = null
-                    copyScreen { picture ->
-                        PlayerActivity.launchPicture = picture
-                        playerLauncher.launch(intent)
-                        @Suppress("DEPRECATION")
-                        if (picture != null) overridePendingTransition(0, 0)
-                        else overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
-                    }
+                    // Launch PlayerActivity immediately with zero fade-through-black transition delay!
+                    playerLauncher.launch(intent)
+                    @Suppress("DEPRECATION")
+                    overridePendingTransition(0, 0)
                 } catch (_: Exception) {
+                    webView.post { webView.evaluateJavascript("window.__hideLaunchCurtain && window.__hideLaunchCurtain();", null) }
                 }
             }
         }
 
         @JavascriptInterface
-        fun prepareLink(url: String) = StreamLinks.prepare(url, AppHttp.media(), ioExecutor)
+        fun prepareLink(url: String) = StreamLinks.preparePassive(url, AppHttp.media(), ioExecutor)
 
         @JavascriptInterface
         fun getPendingProgress(): String = PlayerActivity.progressPrefs(this@MainActivity).getString("pending", null) ?: ""
@@ -241,15 +255,59 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
+        fun setOutroCandidates(itemId: String, season: Int, episode: Int, candidatesJson: String) {
+            PlayerActivity.deliverAsyncOutroCandidates(itemId, season, episode, candidatesJson)
+        }
+
+        @JavascriptInterface
         fun deliverEpisodePayload(payloadJson: String) {
             PlayerActivity.deliverSwitchedEpisode(payloadJson)
+        }
+
+        @JavascriptInterface
+        fun openTrailer(title: String, ytId: String) {
+            val safeId = ytId.filter { it.isLetterOrDigit() || it == '_' || it == '-' }
+            if (safeId.isBlank()) return
+            runOnUiThread {
+                try {
+                    val dialog = android.app.Dialog(this@MainActivity, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+                    val tvWeb = WebView(this@MainActivity).apply {
+                        setBackgroundColor(Color.BLACK)
+                        settings.javaScriptEnabled = true
+                        settings.domStorageEnabled = true
+                        settings.mediaPlaybackRequiresUserGesture = false
+                        settings.userAgentString = "Mozilla/5.0 (Linux; Android 11; AFTKA) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+                        webViewClient = WebViewClient()
+                        webChromeClient = WebChromeClient()
+                    }
+                    val html = """
+                        <!DOCTYPE html><html><head><style>
+                        html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}
+                        iframe{position:fixed;inset:0;width:100%;height:100%;border:0}
+                        </style></head><body>
+                        <iframe src="https://www.youtube-nocookie.com/embed/$safeId?autoplay=1&playsinline=1&rel=0&modestbranding=1&origin=https://www.youtube-nocookie.com"
+                          allow="autoplay; encrypted-media; fullscreen" referrerpolicy="strict-origin-when-cross-origin" allowfullscreen></iframe>
+                        </body></html>
+                    """.trimIndent()
+                    tvWeb.loadDataWithBaseURL("https://www.youtube-nocookie.com", html, "text/html", "utf-8", null)
+                    dialog.setContentView(tvWeb)
+                    dialog.setOnDismissListener {
+                        try { tvWeb.loadUrl("about:blank"); tvWeb.destroy() } catch (_: Exception) {}
+                    }
+                    dialog.show()
+                } catch (_: Exception) {
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$safeId")))
+                    } catch (_: Exception) {}
+                }
+            }
         }
     }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= TRIM_MEMORY_UI_HIDDEN && ::webView.isInitialized) {
-            // Free WebView RAM cache during 4K ExoPlayer playback on 2GB Firestick 4K Max
+        if (level >= TRIM_MEMORY_RUNNING_LOW && ::webView.isInitialized) {
+            // Only clear WebView RAM cache under real memory pressure (not on every PlayerActivity launch)
             webView.clearCache(false)
         }
     }

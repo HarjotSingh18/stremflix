@@ -14,13 +14,93 @@
         app:show_buffering="never"
         app:use_controller="false" />
 
-    <ImageView
-        android:id="@+id/launch_art"
+    <!-- Crisp native cinema launch backdrop (replaces blurry WebView PixelCopy screenshot) -->
+    <FrameLayout
+        android:id="@+id/launch_overlay"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:importantForAccessibility="no"
-        android:scaleType="fitXY"
-        android:visibility="gone" />
+        android:background="#0B0B0E"
+        android:visibility="visible">
+
+        <ImageView
+            android:id="@+id/launch_art"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:alpha="0.48"
+            android:importantForAccessibility="no"
+            android:scaleType="centerCrop" />
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@drawable/scrim_hud" />
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|start"
+            android:layout_marginStart="60dp"
+            android:layout_marginBottom="64dp"
+            android:orientation="vertical">
+
+            <ImageView
+                android:id="@+id/img_launch_logo"
+                android:layout_width="280dp"
+                android:layout_height="84dp"
+                android:layout_marginBottom="6dp"
+                android:importantForAccessibility="no"
+                android:scaleType="fitStart"
+                android:visibility="gone" />
+
+            <TextView
+                android:id="@+id/txt_launch_title"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:maxWidth="540dp"
+                android:maxLines="2"
+                android:textColor="#FFFFFF"
+                android:textSize="30sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/txt_launch_sub"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:ellipsize="end"
+                android:maxWidth="540dp"
+                android:maxLines="1"
+                android:textColor="#CCFFFFFF"
+                android:textSize="15sp"
+                android:visibility="gone" />
+
+            <!-- Silky 60fps hardware-accelerated crimson shimmer bar (zero jitter) -->
+            <FrameLayout
+                android:id="@+id/launch_bar_track"
+                android:layout_width="220dp"
+                android:layout_height="3dp"
+                android:layout_marginTop="14dp"
+                android:background="#2EFFFFFF"
+                android:clipChildren="true">
+
+                <View
+                    android:id="@+id/launch_bar_sweep"
+                    android:layout_width="86dp"
+                    android:layout_height="match_parent"
+                    android:background="#E50914" />
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/txt_launch_status"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:textColor="#99FFFFFF"
+                android:textSize="13sp"
+                android:visibility="gone" />
+        </LinearLayout>
+    </FrameLayout>
 
     <ProgressBar
         android:id="@+id/buffering_spinner"
@@ -301,6 +381,103 @@
                 android:textSize="15sp" />
         </LinearLayout>
     </FrameLayout>
+
+    <!-- Netflix-style floating Skip Intro button (bottom-right during intro) -->
+    <LinearLayout
+        android:id="@+id/btn_skip_intro"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="56dp"
+        android:layout_marginBottom="52dp"
+        android:background="@drawable/next_ep_prompt_bg"
+        android:clickable="true"
+        android:elevation="8dp"
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="20dp"
+        android:paddingVertical="12dp"
+        android:visibility="gone">
+
+        <ImageView
+            android:layout_width="20dp"
+            android:layout_height="20dp"
+            android:duplicateParentState="true"
+            android:importantForAccessibility="no"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_next"
+            app:tint="@color/on_control" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="9dp"
+            android:duplicateParentState="true"
+            android:text="Skip Intro"
+            android:textColor="@color/on_control"
+            android:textSize="15sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <!-- Netflix-style floating Next Episode prompt (bottom-right near end of episode) -->
+    <LinearLayout
+        android:id="@+id/btn_next_ep_prompt"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="56dp"
+        android:layout_marginBottom="52dp"
+        android:background="@drawable/next_ep_prompt_bg"
+        android:clickable="true"
+        android:elevation="8dp"
+        android:focusable="true"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="20dp"
+        android:paddingVertical="12dp"
+        android:visibility="gone">
+
+        <ImageView
+            android:layout_width="22dp"
+            android:layout_height="22dp"
+            android:duplicateParentState="true"
+            android:importantForAccessibility="no"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_play"
+            app:tint="@color/on_control" />
+
+        <LinearLayout
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:duplicateParentState="true"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/txt_next_ep_title"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:duplicateParentState="true"
+                android:text="Next Episode"
+                android:textColor="@color/on_control"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/txt_next_ep_sub"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="1dp"
+                android:duplicateParentState="true"
+                android:ellipsize="end"
+                android:maxWidth="260dp"
+                android:maxLines="1"
+                android:textColor="@color/on_control_muted"
+                android:textSize="12sp"
+                android:visibility="gone" />
+        </LinearLayout>
+    </LinearLayout>
 
     <!-- Subtle Status Toast Pill -->
     <TextView

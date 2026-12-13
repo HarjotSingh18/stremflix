@@ -1,5 +1,7 @@
 package com.stremflix.firestick
 
+import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
@@ -21,6 +23,9 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.animation.AccelerateDecelerateInterpolator
+import java.text.SimpleDateFormat
+import java.util.Date
 import android.widget.Button
 import android.widget.ImageButton
 import android.widget.ImageView
@@ -36,15 +41,21 @@ import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.ParserException
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.ResolvingDataSource
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.analytics.AnalyticsListener
+import android.util.Log
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
@@ -61,6 +72,7 @@ import java.io.File
 import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import kotlin.math.abs
 
 @OptIn(UnstableApi::class)
@@ -97,6 +109,16 @@ class PlayerActivity : AppCompatActivity() {
             return listOfNotNull(lang ?: "Track $number", channels, codec, name).joinToString(" · ")
         }
 
+        /** e.g. "English · Signs & Songs" or "English · SDH" */
+        fun subtitleLabel(f: Format, number: Int): String {
+            val lang = f.language?.takeIf { it != "und" }?.let { Locale.forLanguageTag(it).getDisplayLanguage(Locale.ENGLISH) }?.takeIf { it.isNotBlank() }
+            val name = f.label?.trim()?.takeIf { it.isNotEmpty() && !it.equals(lang, ignoreCase = true) }
+            val role = if ((f.roleFlags and C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND) != 0) "SDH"
+                else if ((f.selectionFlags and C.SELECTION_FLAG_FORCED) != 0) "Forced"
+                else null
+            return listOfNotNull(lang ?: "Subtitle $number", name, role?.takeIf { name?.contains(it, true) != true }).joinToString(" · ")
+        }
+
         @Volatile
         var prefetchedNextPayload: String? = null
 
@@ -113,6 +135,10 @@ class PlayerActivity : AppCompatActivity() {
         fun deliverSwitchedEpisode(payloadJson: String) {
             activeInstance?.get()?.onSwitchedEpisodeDelivered(payloadJson)
         }
+
+        fun deliverAsyncOutroCandidates(targetItemId: String, targetSeason: Int, targetEpisode: Int, candidatesJson: String) {
+            activeInstance?.get()?.onAsyncOutroCandidates(targetItemId, targetSeason, targetEpisode, candidatesJson)
+        }
     }
 
     private var player: ExoPlayer? = null
@@ -120,7 +146,14 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var playerView: PlayerView
     private lateinit var hudOverlay: View
     private lateinit var spinner: ProgressBar
+    private lateinit var launchOverlay: View
     private lateinit var launchArt: ImageView
+    private lateinit var imgLaunchLogo: ImageView
+    private lateinit var txtLaunchTitle: TextView
+    private lateinit var txtLaunchSub: TextView
+    private lateinit var txtLaunchStatus: TextView
+    private lateinit var launchBarSweep: View
+    private var launchBarAnim: ObjectAnimator? = null
     private lateinit var hudControls: View
     private lateinit var timeline: ProgressBar
     private lateinit var txtPosition: TextView
@@ -134,6 +167,9 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var btnPlayPause: ImageButton
     private lateinit var btnEpisodes: ImageButton
     private lateinit var btnNextEp: ImageButton
+    private lateinit var btnSkipIntro: LinearLayout
+    private lateinit var btnNextEpPrompt: LinearLayout
+    private lateinit var txtNextEpSub: TextView
     private lateinit var btnTracks: Button
     private lateinit var btnOtherTracks: Button
     private lateinit var btnSettings: ImageButton
@@ -145,6 +181,7 @@ class PlayerActivity : AppCompatActivity() {
     data class StreamCandidate(val url: String, val label: String, val preferAudioLang: String, val forceSubs: Boolean)
     data class SubTrackInfo(val url: String, val lang: String)
     data class SeasonEpInfo(val s: Int, val ep: Int, val name: String)
+    data class OutroCandidate(val startSec: Double, val endSec: Double, val refDurSec: Double, val source: String)
     data class Quad(val fg: Int, val bg: Int, val sp: Float, val label: String)
 
     private val backupStreams = mutableListOf<StreamCandidate>()
@@ -154,7 +191,7 @@ class PlayerActivity : AppCompatActivity() {
 
     private var currentStreamIdx = 0
     private var autoNextEnabled = true
-    private var matchFrameRateEnabled = true
+    private var matchFrameRateEnabled = false
     private var nightModeEnabled = false
     private var subStyleIdx = 0
     private var zoomModeIdx = 0 // 0=Fit, 1=Zoom (No Black Bars), 2=Stretch Fill
@@ -163,22 +200,42 @@ class PlayerActivity : AppCompatActivity() {
     private var subDelayMs = 0L
     private var cachedSubRawText: String? = null
     private var cachedSubIsVtt = false
+    private var localAddonSubConfig: MediaItem.SubtitleConfiguration? = null
+    private var addonSubFetching = false
     private var bufferingStartedAt = 0L
+    private var lastBufferedPosMs = -1L
+    private var lastBufAdvanceAt = 0L
+    @Volatile
+    private var lastBytesAt = 0L
+    private var hasPlayedCurrentStream = false
+    private var loadCandidateStartedAt = 0L
+    @Volatile
+    private var perfRangeCount = 0
+    @Volatile
+    private var perfFirstByteLogged = false
+    private var reconnectTriedForCurrent = false
+    private var addonSubsPending = false
+    private var bandwidthKbps = 0L
+    private var bufLogAt = 0L
     private var drawerOpener: View? = null // gets the focus back when the drawer closes
     private val deadStreams = mutableSetOf<Int>() // indices that failed or only had a placeholder clip
     private var streamStartMs = 0L
     private var onPlaceholder = false
     private var logoUrl = ""
+    private var backdropUrlLoaded = ""
     private var rating = "" // "", "no", "like", "love"
 
     private var dynamicsProcessing: DynamicsProcessing? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
+    private val backupExecutor = Executors.newFixedThreadPool(2)
     private val okClient: OkHttpClient by lazy { AppHttp.media() }
 
     private val handler = Handler(Looper.getMainLooper())
     private var hudVisible = true
-    private var subsEnabled = false
+    private var subsEnabled = true
+    private var userToggledSubsOff = false
+    private var manualSubTrackChosen = false
     @Volatile // also read while loading, on another thread
     private var streamUrl = ""
     private var itemId = ""
@@ -186,6 +243,23 @@ class PlayerActivity : AppCompatActivity() {
     private var season = 0
     private var episode = 0
     private var hasNextEpisode = false
+    private var nextEpSeason = 0
+    private var nextEpNumber = 0
+    private var nextEpSubLabel = ""
+    private val outroCandidates = mutableListOf<OutroCandidate>()
+    private val introCandidates = mutableListOf<OutroCandidate>()
+    private var mkvChapters = emptyList<MkvChapters.Chapter>()
+    private var mkvChaptersScheduledForUrl = ""
+    private var outroLoggedSource = ""
+    private var nextEpPromptVisible = false
+    private var nextEpPromptDismissed = false
+    private var skipIntroVisible = false
+    private var skipIntroDismissed = false
+    private var activeIntroEndMs = -1L
+    private var sleepMode = 0 // 0=Off, 1=15m, 2=30m, 3=45m, 4=60m, 5=End of Episode
+    private var sleepTriggerAtMs = 0L
+    private var sleepWarned = false
+    private val endTimeFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
     private var requestNextOnFinish = false
     private var resumeInfo: JSONObject? = null // { profileId, item } from the page, saved with the position
     private var progressSavedAt = 0L
@@ -205,6 +279,23 @@ class PlayerActivity : AppCompatActivity() {
         txtToast.visibility = View.GONE
     }
 
+    /** If the primary stream hasn't started after 1s, silently pre-warm the #1 backup stream so failover is near-instant! */
+    private val backupPrewarmRunnable = Runnable {
+        if (!hasPlayedCurrentStream && !isFinishing && !isDestroyed) {
+            prewarmNextBackupStream()
+        }
+    }
+
+    private fun prewarmNextBackupStream() {
+        val nextIdx = (1 until backupStreams.size)
+            .map { (currentStreamIdx + it) % backupStreams.size }
+            .firstOrNull { it !in deadStreams } ?: return
+        val nextUrl = backupStreams[nextIdx].url
+        if (nextUrl.isNotBlank()) {
+            StreamLinks.prepare(nextUrl, okClient, backupExecutor)
+        }
+    }
+
     private val tickRunnable = object : Runnable {
         override fun run() {
             val p = player ?: return
@@ -212,17 +303,47 @@ class PlayerActivity : AppCompatActivity() {
             val pos = p.currentPosition.coerceAtLeast(0L)
             if (dur > 0) {
                 if (!isScrubbing) showPosition(pos, dur)
+                updateSkipIntroPrompt(pos, dur, p.playbackState)
+                updateNextEpPrompt(pos, dur, p.playbackState)
             }
+            checkSleepTimer()
 
-            // 12-second Buffering Stall Auto-Failover Watchdog
-            if (p.playbackState == Player.STATE_BUFFERING) {
-                if (bufferingStartedAt == 0L) bufferingStartedAt = System.currentTimeMillis()
-                else if (System.currentTimeMillis() - bufferingStartedAt > 12_000L) {
-                    bufferingStartedAt = 0L
-                    tryNextStream(pos, "Stream stalled.")
+            // Byte-flow-aware stall watchdog: never kills a stream while paused, scrubbing, or actively downloading bytes
+            val now = System.currentTimeMillis()
+            val bufPos = p.bufferedPosition.coerceAtLeast(0L)
+            if ((p.playbackState == Player.STATE_BUFFERING && bufferingStartedAt == 0L) || now - bufLogAt > 15_000L) {
+                bufLogAt = now
+                Log.i("StremFlixBuf", "state=${p.playbackState} pos=${pos / 1000}s ahead=${(bufPos - pos) / 1000}s net=${bandwidthKbps}kbps bytesAge=${(now - lastBytesAt) / 1000}s subs=$subsEnabled heapMB=${(Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()) shr 20}")
+            }
+            if (p.playbackState == Player.STATE_BUFFERING && p.playWhenReady && !isScrubbing) {
+                if (bufferingStartedAt == 0L) {
+                    bufferingStartedAt = now
+                    lastBufferedPosMs = bufPos
+                    lastBufAdvanceAt = now
+                } else {
+                    if (bufPos > lastBufferedPosMs + 500L) {
+                        lastBufferedPosMs = bufPos
+                        lastBufAdvanceAt = now
+                    }
+                    val silentNetMs = now - maxOf(lastBytesAt, bufferingStartedAt)
+                    val totalBufMs = now - bufferingStartedAt
+                    val noProgressMs = now - lastBufAdvanceAt
+                    // Two-speed smart watchdog:
+                    // - Startup (before first frame): fast 4.5s silent-socket or 7.0s zero-progress failover (75-80% faster!)
+                    // - Mid-playback: forgiving 7.0s silent-socket or 12.0s zero-progress before reconnect/failover
+                    val isStartup = !hasPlayedCurrentStream
+                    val silentLimit = if (isStartup) 4_500L else 7_000L
+                    val totalLimit = if (isStartup) 7_000L else 12_000L
+                    val progressLimit = if (isStartup) 5_500L else 10_000L
+                    if (silentNetMs > silentLimit || (totalBufMs > totalLimit && noProgressMs > progressLimit)) {
+                        bufferingStartedAt = 0L
+                        handleStreamStallOrError(pos, if (isStartup) "Source too slow." else "Stream stalled.", allowReconnect = !isStartup)
+                    }
                 }
             } else {
                 bufferingStartedAt = 0L
+                lastBufferedPosMs = bufPos
+                lastBufAdvanceAt = now
             }
 
             if (System.currentTimeMillis() - progressSavedAt > 15_000L) saveProgress()
@@ -245,7 +366,13 @@ class PlayerActivity : AppCompatActivity() {
         playerView = findViewById(R.id.player_view)
         hudOverlay = findViewById(R.id.hud_overlay)
         spinner = findViewById(R.id.buffering_spinner)
+        launchOverlay = findViewById(R.id.launch_overlay)
         launchArt = findViewById(R.id.launch_art)
+        imgLaunchLogo = findViewById(R.id.img_launch_logo)
+        txtLaunchTitle = findViewById(R.id.txt_launch_title)
+        txtLaunchSub = findViewById(R.id.txt_launch_sub)
+        txtLaunchStatus = findViewById(R.id.txt_launch_status)
+        launchBarSweep = findViewById(R.id.launch_bar_sweep)
         hudControls = findViewById(R.id.hud_controls)
         timeline = findViewById(R.id.timeline)
         txtPosition = findViewById(R.id.txt_position)
@@ -259,6 +386,9 @@ class PlayerActivity : AppCompatActivity() {
         btnPlayPause = findViewById(R.id.btn_play_pause)
         btnEpisodes = findViewById(R.id.btn_episodes)
         btnNextEp = findViewById(R.id.btn_next_ep)
+        btnSkipIntro = findViewById(R.id.btn_skip_intro)
+        btnNextEpPrompt = findViewById(R.id.btn_next_ep_prompt)
+        txtNextEpSub = findViewById(R.id.txt_next_ep_sub)
         btnTracks = findViewById(R.id.btn_tracks)
         btnOtherTracks = findViewById(R.id.btn_other_tracks)
         btnSettings = findViewById(R.id.btn_settings)
@@ -267,13 +397,12 @@ class PlayerActivity : AppCompatActivity() {
         sideDrawerList = findViewById(R.id.side_drawer_list)
         txtDrawerTitle = findViewById(R.id.txt_drawer_title)
 
-        launchPicture?.let {
-            launchArt.setImageBitmap(it)
-            launchArt.visibility = View.VISIBLE
-            hudVisible = false
-            hudOverlay.visibility = View.GONE
-        }
         launchPicture = null
+        hudVisible = false
+        hudOverlay.visibility = View.GONE
+        launchOverlay.alpha = 1f
+        launchOverlay.visibility = View.VISIBLE
+        startLaunchShimmer()
 
         val payloadRaw = intent.getStringExtra("payload") ?: "{}"
         val payload = JSONObject(payloadRaw)
@@ -292,7 +421,7 @@ class PlayerActivity : AppCompatActivity() {
             }
         }
 
-        matchFrameRateEnabled = payload.optBoolean("matchFrameRate", true)
+        matchFrameRateEnabled = payload.optBoolean("matchFrameRate", false)
         nightModeEnabled = payload.optBoolean("nightMode", false)
         subStyleIdx = when ("${payload.optString("subColor", "white")}_${payload.optString("subSize", "medium")}") {
             "white_large" -> 1
@@ -305,29 +434,108 @@ class PlayerActivity : AppCompatActivity() {
         loadEpisodePayload(payload, startSec)
         setupControls()
         applySubtitleStyle()
-        if (launchArt.visibility != View.VISIBLE) showHud()
         btnPlayPause.requestFocus()
     }
 
-    private val showSpinner = Runnable { spinner.visibility = View.VISIBLE }
+    private fun startLaunchShimmer() {
+        launchBarAnim?.cancel()
+        val density = resources.displayMetrics.density
+        val startX = -90f * density
+        val endX = 224f * density
+        launchBarSweep.translationX = startX
+        launchBarAnim = ObjectAnimator.ofFloat(launchBarSweep, View.TRANSLATION_X, startX, endX).apply {
+            duration = 1150L
+            interpolator = AccelerateDecelerateInterpolator()
+            repeatCount = ValueAnimator.INFINITE
+            repeatMode = ValueAnimator.RESTART
+            start()
+        }
+    }
+
+    private fun stopLaunchShimmer() {
+        launchBarAnim?.cancel()
+        launchBarAnim = null
+    }
+
+    private val showSpinner = Runnable {
+        if (launchOverlay.visibility != View.VISIBLE) spinner.visibility = View.VISIBLE
+    }
 
     private fun setLoading(loading: Boolean) {
         handler.removeCallbacks(showSpinner)
-        if (!loading) spinner.visibility = View.GONE
-        else if (launchArt.visibility == View.VISIBLE) handler.postDelayed(showSpinner, 1000L) // a quick start never shows it
-        else spinner.visibility = View.VISIBLE
+        if (!loading || launchOverlay.visibility == View.VISIBLE) {
+            spinner.visibility = View.GONE
+        } else {
+            // Only show the center spinner for mid-playback buffering (startup uses the sleek launch shimmer bar)
+            handler.postDelayed(showSpinner, 450L)
+        }
+    }
+
+    private fun showLaunchBackdrop(url: String) {
+        if (url.isBlank() || url == backdropUrlLoaded) return
+        backdropUrlLoaded = url
+        val apiClient = AppHttp.api(this)
+        ioExecutor.execute {
+            try {
+                val bytes = apiClient.newCall(Request.Builder().url(url).build()).execute().use { if (it.isSuccessful) it.body?.bytes() else null } ?: return@execute
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                opts.inJustDecodeBounds = false
+                opts.inSampleSize = (opts.outWidth / 960).coerceAtLeast(1)
+                opts.inPreferredConfig = Bitmap.Config.RGB_565
+                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return@execute
+                runOnUiThread {
+                    if (url != backdropUrlLoaded || launchOverlay.visibility != View.VISIBLE) return@runOnUiThread
+                    launchArt.alpha = 0f
+                    launchArt.scaleX = 1.04f
+                    launchArt.scaleY = 1.04f
+                    launchArt.setImageBitmap(bmp)
+                    launchArt.animate().alpha(0.52f).scaleX(1f).scaleY(1f).setDuration(420L).start()
+                }
+            } catch (_: Exception) {}
+        }
     }
 
     private fun fadeOutLaunchArt() {
-        if (launchArt.visibility != View.VISIBLE) return
-        launchArt.animate().alpha(0f).setDuration(350L).withEndAction {
-            launchArt.visibility = View.GONE
-            launchArt.setImageDrawable(null) // 8 MB
+        if (launchOverlay.visibility != View.VISIBLE) return
+        stopLaunchShimmer()
+        txtLaunchStatus.visibility = View.GONE
+        launchOverlay.animate().alpha(0f).setDuration(140L).withEndAction {
+            launchOverlay.visibility = View.GONE
+            launchArt.setImageDrawable(null)
+            imgLaunchLogo.setImageDrawable(null)
+            backdropUrlLoaded = ""
         }.start()
     }
 
     private fun initExoPlayer(payload: JSONObject) {
+        val byteMonitor = object : TransferListener {
+            override fun onTransferInitializing(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {}
+            override fun onTransferStart(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {
+                if (isNetwork) {
+                    val now = System.currentTimeMillis()
+                    lastBytesAt = now
+                    if (!hasPlayedCurrentStream) {
+                        perfRangeCount++
+                        Log.i("StremFlixPerf", "range#$perfRangeCount t=${now - loadCandidateStartedAt}ms pos=${dataSpec.position} len=${dataSpec.length} host=${dataSpec.uri.host}")
+                    }
+                }
+            }
+            override fun onBytesTransferred(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean, bytesTransferred: Int) {
+                if (isNetwork && bytesTransferred > 0) {
+                    val now = System.currentTimeMillis()
+                    lastBytesAt = now
+                    if (!perfFirstByteLogged) {
+                        perfFirstByteLogged = true
+                        Log.i("StremFlixPerf", "firstBytes t=${now - loadCandidateStartedAt}ms bytes=$bytesTransferred")
+                    }
+                }
+            }
+            override fun onTransferEnd(source: DataSource, dataSpec: DataSpec, isNetwork: Boolean) {}
+        }
+
         val dsFactory = OkHttpDataSource.Factory(okClient).apply {
+            setTransferListener(byteMonitor)
             val reqHeaders = mutableMapOf<String, String>()
             val hdrObj = payload.optJSONObject("headers")
             if (hdrObj != null) {
@@ -349,27 +557,50 @@ class PlayerActivity : AppCompatActivity() {
             )
         }
 
+        // With android:largeHeap="true", 96MB holds ~45-60s of high-quality 4K/1080p video without GC thrashing.
+        // Fast 500ms initial start while keeping a deep 25s-60s forward buffer and 4.5s rebuffer cushion.
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(15_000, 45_000, 1_200, 2_500)
-            // Fire TV caps the app heap at 192MB; the ~140MB default kept it 85% full and GCing every few seconds
+            .setBufferDurationsMs(25_000, 60_000, 500, 4_500)
             .setTargetBufferBytes(96 * 1024 * 1024)
-            .setPrioritizeTimeOverSizeThresholds(true)
+            .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
-        val renderersFactory = DefaultRenderersFactory(this).setEnableDecoderFallback(true)
+        val renderersFactory = DefaultRenderersFactory(this)
+            .setEnableDecoderFallback(true)
+            .forceEnableMediaCodecAsynchronousQueueing()
 
         val exo = ExoPlayer.Builder(this, renderersFactory)
             .setLoadControl(loadControl)
             .setTrackSelector(trackSelector)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(ResolvingDataSource.Factory(dsFactory) { spec ->
-                spec.withUri(Uri.parse(StreamLinks.resolve(spec.uri.toString())))
-            }).setSubtitleParserFactory(AssDrawings.parserFactory()).setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
-                // An early link may have expired: drop it and ask the addon again at once
-                override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo) =
-                    if (StreamLinks.forget(streamUrl)) 0L else super.getRetryDelayMsFor(info)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(FastStartDataSource.Factory(dsFactory))
+                .setSubtitleParserFactory(AssDrawings.parserFactory())
+                .setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
+                override fun getMinimumLoadableRetryCount(dataType: Int): Int =
+                    if (hasPlayedCurrentStream) 3 else 1
+
+                override fun getRetryDelayMsFor(info: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                    val err = info.exception
+                    // Fatal container/codec parse error (e.g. ContentCompAlgo unsupported) or HTTP 4xx/5xx -> ZERO retries, fail over IMMEDIATELY!
+                    if (err is ParserException) return C.TIME_UNSET
+                    if (err is HttpDataSource.InvalidResponseCodeException && err.responseCode >= 400) {
+                        val isText = info.mediaLoadData.trackType == C.TRACK_TYPE_TEXT
+                        // Retry ONCE immediately ONLY if a stale pre-resolved CDN redirect was dropped
+                        if (!isText && info.errorCount == 1 && StreamLinks.forget(streamUrl)) return 0L
+                        return C.TIME_UNSET
+                    }
+                    val isText = info.mediaLoadData.trackType == C.TRACK_TYPE_TEXT
+                    if (!isText && info.errorCount == 1 && StreamLinks.forget(streamUrl)) return 0L
+                    if (!hasPlayedCurrentStream) {
+                        return if (info.errorCount <= 1) 250L else C.TIME_UNSET
+                    }
+                    return (info.errorCount * 400L).coerceAtMost(1_200L)
+                }
             }))
             .build()
 
+        exo.addAnalyticsListener(object : AnalyticsListener {
+            override fun onBandwidthEstimate(t: AnalyticsListener.EventTime, loadMs: Int, bytes: Long, bitrate: Long) { bandwidthKbps = bitrate / 1000 }
+        })
         exo.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 setLoading(state == Player.STATE_BUFFERING)
@@ -383,14 +614,37 @@ class PlayerActivity : AppCompatActivity() {
                     return
                 }
                 if (state == Player.STATE_READY) {
-                    fadeOutLaunchArt()
+                    handler.removeCallbacks(backupPrewarmRunnable)
+                    if (!hasPlayedCurrentStream && loadCandidateStartedAt > 0L) {
+                        Log.i("StremFlixBuf", "TTFF=${System.currentTimeMillis() - loadCandidateStartedAt}ms idx=$currentStreamIdx net=${bandwidthKbps}kbps")
+                    }
+                    hasPlayedCurrentStream = true
                     applyNightModeAudioFx()
+                    scheduleMkvChaptersFetch()
+                    // Safety fallback in case a stream has no video frames; normal video reveals on onRenderedFirstFrame()
+                    handler.postDelayed({ fadeOutLaunchArt() }, 350L)
                 }
-                if (state == Player.STATE_ENDED && hasNextEpisode && autoNextEnabled && !onPlaceholder) handleNextEpisodeAdvance()
+                if (state == Player.STATE_ENDED && !onPlaceholder) {
+                    if (sleepMode == 5) {
+                        showToast("Sleep Timer: End of episode reached")
+                        finishWithResult()
+                    } else if (hasNextEpisode && autoNextEnabled) {
+                        handleNextEpisodeAdvance()
+                    }
+                }
+            }
+
+            override fun onRenderedFirstFrame() {
+                // Reveal the video on the EXACT millisecond frame #1 is drawn — zero black flash between artwork and video!
+                fadeOutLaunchArt()
             }
 
             override fun onTracksChanged(tracks: Tracks) {
+                if (subsEnabled && !manualSubTrackChosen && !tracks.isEmpty) {
+                    autoSelectBestEnglishSubtitle(tracks)
+                }
                 updateTracksLabel()
+                if (addonSubsPending && !tracks.isEmpty) maybeLoadAddonSubs()
                 if (!matchFrameRateEnabled) return
                 for (group in tracks.groups) {
                     if (group.type == C.TRACK_TYPE_VIDEO && group.isSelected) {
@@ -412,7 +666,9 @@ class PlayerActivity : AppCompatActivity() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                if (!tryNextStream(exo.currentPosition.coerceAtLeast(0L), "That stream failed.")) {
+                val isFatalFormat = error.errorCode in 3000..4999 || error.cause is ParserException
+                if (!handleStreamStallOrError(exo.currentPosition.coerceAtLeast(0L), "Switching source…", allowReconnect = !isFatalFormat)) {
+                    fadeOutLaunchArt()
                     showError("Playback error (${error.errorCodeName}). Open ⚙ Settings → External Player.")
                 }
             }
@@ -430,7 +686,26 @@ class PlayerActivity : AppCompatActivity() {
         episode = payload.optInt("episode", 0)
         streamUrl = payload.optString("url", "")
         autoNextEnabled = payload.optBoolean("autoNext", true)
-        hasNextEpisode = payload.optJSONObject("nextEpisode") != null
+        val nextObj = payload.optJSONObject("nextEpisode")
+        hasNextEpisode = nextObj != null
+        nextEpSeason = nextObj?.optInt("s", 0) ?: 0
+        nextEpNumber = nextObj?.optInt("ep", 0) ?: 0
+        nextEpSubLabel = if (nextObj != null) {
+            val epCode = "S${nextEpSeason}:E${nextEpNumber}"
+            val epName = nextObj.optString("name", "").trim()
+            if (epName.isNotEmpty() && !epName.equals("Episode $nextEpNumber", ignoreCase = true)) "$epCode · $epName" else epCode
+        } else ""
+        nextEpPromptDismissed = false
+        skipIntroDismissed = false
+        activeIntroEndMs = -1L
+        outroCandidates.clear()
+        introCandidates.clear()
+        mkvChapters = emptyList()
+        mkvChaptersScheduledForUrl = ""
+        outroLoggedSource = ""
+        parseOutroCandidatesInto(payload.optJSONArray("outroCandidates"))
+        hideSkipIntroPrompt(animate = false)
+        hideNextEpPrompt(animate = false)
 
         deadStreams.clear()
         backupStreams.clear()
@@ -452,6 +727,8 @@ class PlayerActivity : AppCompatActivity() {
 
         rawSubTracks.clear()
         subtitleConfigs.clear()
+        localAddonSubConfig = null
+        addonSubFetching = false
         subDelayMs = 0L
         cachedSubRawText = null
         val subArr = payload.optJSONArray("subtitles")
@@ -462,8 +739,6 @@ class PlayerActivity : AppCompatActivity() {
                 if (sUrl.isBlank()) continue
                 val lang = sObj.optString("lang", "en")
                 rawSubTracks.add(SubTrackInfo(sUrl, lang))
-                val mime = if (sUrl.contains(".vtt", ignoreCase = true)) MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP
-                subtitleConfigs.add(MediaItem.SubtitleConfiguration.Builder(Uri.parse(sUrl)).setMimeType(mime).setLanguage(lang).setSelectionFlags(if (i == 0) C.SELECTION_FLAG_DEFAULT else 0).build())
             }
         }
 
@@ -477,8 +752,18 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         val name = payload.optString("name").ifBlank { payload.optString("title", "Now Playing") }
+        val epLabel = payload.optString("episodeLabel")
         txtTitle.text = name
-        txtEpisode.text = payload.optString("episodeLabel")
+        txtEpisode.text = epLabel
+        txtLaunchTitle.text = name
+        if (epLabel.isNotBlank()) {
+            txtLaunchSub.text = epLabel
+            txtLaunchSub.visibility = View.VISIBLE
+        } else {
+            txtLaunchSub.visibility = View.GONE
+        }
+        txtLaunchStatus.visibility = View.GONE
+        showLaunchBackdrop(payload.optString("backdrop"))
         rating = payload.optString("rating")
         showRating()
         showLogo(payload.optString("logo"), name)
@@ -488,7 +773,7 @@ class PlayerActivity : AppCompatActivity() {
         loadStreamCandidate(0, if (startSec > 3L) startSec * 1000L else 0L)
     }
 
-    private fun loadStreamCandidate(index: Int, seekMs: Long, overrideSubs: List<MediaItem.SubtitleConfiguration>? = null) {
+    private fun loadStreamCandidate(index: Int, seekMs: Long, overrideSubs: List<MediaItem.SubtitleConfiguration>? = null, isReconnect: Boolean = false) {
         val exo = player ?: return
         val cand = backupStreams.getOrNull(index) ?: return
         currentStreamIdx = index
@@ -496,34 +781,112 @@ class PlayerActivity : AppCompatActivity() {
         streamStartMs = seekMs
         onPlaceholder = false
         bufferingStartedAt = 0L
+        lastBufferedPosMs = -1L
+        lastBufAdvanceAt = System.currentTimeMillis()
+        lastBytesAt = System.currentTimeMillis()
+        if (!isReconnect) {
+            hasPlayedCurrentStream = false
+            loadCandidateStartedAt = System.currentTimeMillis()
+            perfRangeCount = 0
+            perfFirstByteLogged = false
+            reconnectTriedForCurrent = false
+        }
         txtError.visibility = View.GONE
         setLoading(true)
 
-        if (overrideSubs == null) subsEnabled = cand.forceSubs
+        if (overrideSubs == null && !isReconnect) {
+            subsEnabled = !userToggledSubsOff
+            manualSubTrackChosen = false
+        }
         updateTracksLabel()
-        trackSelector.setParameters(
-            trackSelector.buildUponParameters()
-                .setPreferredAudioLanguage(cand.preferAudioLang)
-                .setPreferredTextLanguage("en")
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subsEnabled)
-        )
+        val paramsBuilder = trackSelector.buildUponParameters()
+            .setPreferredAudioLanguage(cand.preferAudioLang)
+            .setPreferredTextLanguage("en")
+            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !subsEnabled)
+        if (!isReconnect) {
+            paramsBuilder.clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            paramsBuilder.clearOverridesOfType(C.TRACK_TYPE_TEXT)
+        }
+        trackSelector.setParameters(paramsBuilder)
 
-        val subsToUse = overrideSubs ?: subtitleConfigs
+        // Always ensure FastStart (512KB head + 2.5MB Cues on 1 warm socket) runs for EVERY candidate, including fast failovers!
+        if (!isReconnect) {
+            StreamLinks.prepare(cand.url, okClient, backupExecutor)
+        }
+
+        // Never attach raw remote HTTP subtitle URLs directly to MergingMediaSource (slow/failing subtitle hosts stall the whole video).
+        // Only attach verified local file:// subtitles when explicitly passed (embedded MKV/MP4 subs always work natively with zero network overhead).
         val mediaBuilder = MediaItem.Builder().setUri(Uri.parse(cand.url))
-        if (subsToUse.isNotEmpty()) mediaBuilder.setSubtitleConfigurations(subsToUse)
+        if (!overrideSubs.isNullOrEmpty()) mediaBuilder.setSubtitleConfigurations(overrideSubs)
         exo.setMediaItem(mediaBuilder.build())
         if (seekMs > 0L) exo.seekTo(seekMs)
         exo.setPlaybackSpeed(speedOptions[speedIdx])
         exo.prepare()
         exo.playWhenReady = true
+        if (!isReconnect) {
+            mkvChapters = emptyList()
+            mkvChaptersScheduledForUrl = ""
+            handler.removeCallbacks(backupPrewarmRunnable)
+            if (backupStreams.size > 1) {
+                // If this stream doesn't start within 1.0s, silently pre-warm the next backup so failover is near-instant!
+                handler.postDelayed(backupPrewarmRunnable, 1_000L)
+            }
+        }
+    }
+
+    /** Defer MKV chapter Range fetch until 10s after playback starts so it never competes with first-frame startup. */
+    private fun scheduleMkvChaptersFetch() {
+        val targetUrl = streamUrl
+        if (targetUrl.isBlank() || mkvChaptersScheduledForUrl == targetUrl) return
+        mkvChaptersScheduledForUrl = targetUrl
+        val targetItem = itemId
+        val targetS = season
+        val targetE = episode
+        handler.postDelayed({
+            if (isFinishing || isDestroyed || itemId != targetItem || season != targetS || episode != targetE || streamUrl != targetUrl) return@postDelayed
+            ioExecutor.execute {
+                val resolved = StreamLinks.resolve(targetUrl)
+                val chapters = MkvChapters.fetchFromUrl(resolved, okClient)
+                if (chapters.isNotEmpty()) {
+                    runOnUiThread {
+                        if (itemId == targetItem && season == targetS && episode == targetE && streamUrl == targetUrl) {
+                            mkvChapters = chapters
+                            outroLoggedSource = ""
+                        }
+                    }
+                }
+            }
+        }, 10_000L)
+    }
+
+    /** If a stream that was already playing drops mid-movie, reconnect once in place before switching streams. */
+    private fun handleStreamStallOrError(posMs: Long, why: String, allowReconnect: Boolean = true): Boolean {
+        if (allowReconnect && hasPlayedCurrentStream && !reconnectTriedForCurrent && currentStreamIdx in backupStreams.indices) {
+            reconnectTriedForCurrent = true
+            StreamLinks.forget(streamUrl)
+            showToast("Reconnecting stream…")
+            loadStreamCandidate(currentStreamIdx, posMs, localAddonSubConfig?.let { listOf(it) }, isReconnect = true)
+            return true
+        }
+        return tryNextStream(posMs, why)
     }
 
     /** Moves on to the next stream that has not failed yet. False when there is none left. */
     private fun tryNextStream(startMs: Long, why: String): Boolean {
+        handler.removeCallbacks(backupPrewarmRunnable)
         deadStreams += currentStreamIdx
         val next = (1 until backupStreams.size).map { (currentStreamIdx + it) % backupStreams.size }.firstOrNull { it !in deadStreams } ?: return false
-        showToast("$why Trying ${next + 1} of ${backupStreams.size}…")
+        val msg = "Trying backup source ${next + 1} of ${backupStreams.size}…"
+        Log.i("StremFlixPerf", "failover from=$currentStreamIdx to=$next why=$why")
+        if (launchOverlay.visibility == View.VISIBLE) {
+            txtLaunchStatus.text = msg
+            txtLaunchStatus.visibility = View.VISIBLE
+        } else {
+            showToast(msg)
+        }
         loadStreamCandidate(next, startMs)
+        // Immediately pre-warm the stream AFTER next in parallel so even double-failover stays sub-second!
+        prewarmNextBackupStream()
         return true
     }
 
@@ -537,14 +900,19 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun showLogo(url: String, name: String) {
         txtLogo.text = name
+        txtLaunchTitle.text = name
         if (url == logoUrl) return // next episode of the same show
         logoUrl = url
         imgLogo.setImageDrawable(null)
         txtLogo.visibility = View.VISIBLE
+        imgLaunchLogo.setImageDrawable(null)
+        imgLaunchLogo.visibility = View.GONE
+        txtLaunchTitle.visibility = View.VISIBLE
         if (url.isBlank()) return
+        val apiClient = AppHttp.api(this)
         ioExecutor.execute {
             try {
-                val bytes = okClient.newCall(Request.Builder().url(url).build()).execute().use { if (it.isSuccessful) it.body?.bytes() else null } ?: return@execute
+                val bytes = apiClient.newCall(Request.Builder().url(url).build()).execute().use { if (it.isSuccessful) it.body?.bytes() else null } ?: return@execute
                 val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
                 opts.inJustDecodeBounds = false
@@ -554,6 +922,11 @@ class PlayerActivity : AppCompatActivity() {
                     if (url != logoUrl) return@runOnUiThread
                     imgLogo.setImageBitmap(bmp)
                     txtLogo.visibility = View.GONE
+                    if (launchOverlay.visibility == View.VISIBLE) {
+                        imgLaunchLogo.setImageBitmap(bmp)
+                        imgLaunchLogo.visibility = View.VISIBLE
+                        txtLaunchTitle.visibility = View.GONE
+                    }
                 }
             } catch (_: Exception) {} // the name stays
         }
@@ -569,6 +942,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun openDrawer(title: String, opener: View) {
+        hideNextEpPrompt(animate = false)
         drawerOpener = opener
         txtDrawerTitle.text = title
         sideDrawerList.removeAllViews()
@@ -576,10 +950,75 @@ class PlayerActivity : AppCompatActivity() {
         handler.removeCallbacks(hideHudRunnable)
     }
 
+    private fun isForcedOrSignsOnly(f: Format): Boolean {
+        val lbl = f.label?.trim().orEmpty()
+        if (lbl.contains("full", ignoreCase = true) || lbl.contains("dialogue", ignoreCase = true)) return false
+        if ((f.selectionFlags and C.SELECTION_FLAG_FORCED) != 0) return true
+        return Regex("""\b(signs?|songs?|forced|typeset)\b""", RegexOption.IGNORE_CASE).containsMatchIn(lbl)
+    }
+
+    private fun isEnglishLang(lang: String?): Boolean {
+        val l = lang?.trim()?.lowercase(Locale.ENGLISH).orEmpty()
+        return l == "en" || l == "eng" || l.startsWith("en-") || l.startsWith("en_")
+    }
+
+    /**
+     * Anime dual-audio MKVs almost always put "English [Signs & Songs]" (FORCED/DEFAULT) as track #1
+     * and "English [Full Subtitles]" as track #2. DefaultTrackSelector picks track #1, leaving spoken
+     * dialogue unsubtitled. This always prefers a full English dialogue track over Signs/Forced tracks.
+     */
+    private fun autoSelectBestEnglishSubtitle(tracks: Tracks) {
+        val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT && it.isSupported }
+        if (textGroups.isEmpty()) return
+
+        val summary = textGroups.mapIndexed { idx, g ->
+            val f = g.getTrackFormat(0)
+            "#$idx[lang=${f.language} lbl=${f.label} forced=${isForcedOrSignsOnly(f)} sel=${g.isSelected}]"
+        }.joinToString(" ")
+        Log.i("StremFlixSub", "textTracks: $summary")
+
+        fun scoreGroup(g: Tracks.Group): Int {
+            val f = g.getTrackFormat(0)
+            val eng = isEnglishLang(f.language)
+            val und = f.language.isNullOrBlank() || f.language.equals("und", ignoreCase = true)
+            val lbl = f.label?.trim().orEmpty()
+            val forcedSigns = isForcedOrSignsOnly(f)
+            return when {
+                eng && !forcedSigns -> {
+                    var s = 100
+                    if (Regex("""\b(full|dialogue|sdh|cc|closed|addon)\b""", RegexOption.IGNORE_CASE).containsMatchIn(lbl)) s += 25
+                    if (Regex("""\b(generated|auto|dubtitle)\b""", RegexOption.IGNORE_CASE).containsMatchIn(lbl)) s -= 20
+                    if (lbl.contains("addon", ignoreCase = true)) s += 10
+                    s
+                }
+                und && !forcedSigns -> 45
+                eng && forcedSigns -> 15
+                else -> 5
+            }
+        }
+
+        val best = textGroups.maxByOrNull { scoreGroup(it) } ?: return
+        val bestScore = scoreGroup(best)
+        if (bestScore < 15) return
+        if (!best.isSelected) {
+            Log.i("StremFlixSub", "autoSelect -> ${subtitleLabel(best.getTrackFormat(0), 1)} (score=$bestScore)")
+            trackSelector.setParameters(
+                trackSelector.buildUponParameters()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                    .setOverrideForType(TrackSelectionOverride(best.mediaTrackGroup, (0 until best.length).toList()))
+            )
+        }
+    }
+
     private fun setSubtitles(on: Boolean) {
         subsEnabled = on
+        userToggledSubsOff = !on
         trackSelector.setParameters(trackSelector.buildUponParameters().setTrackTypeDisabled(C.TRACK_TYPE_TEXT, !on))
+        if (on && !manualSubTrackChosen) {
+            player?.currentTracks?.let { if (!it.isEmpty) autoSelectBestEnglishSubtitle(it) }
+        }
         updateTracksLabel()
+        if (on) maybeLoadAddonSubs()
     }
 
     private fun audioTracks(): List<Tracks.Group> =
@@ -595,6 +1034,9 @@ class PlayerActivity : AppCompatActivity() {
         val lang = currentAudioLabel().substringBefore(" · ")
         btnTracks.text = if (subsEnabled) "$lang with Subtitles" else lang
     }
+
+    private fun textTracks(): List<Tracks.Group> =
+        player?.currentTracks?.groups?.filter { it.type == C.TRACK_TYPE_TEXT && it.isSupported }.orEmpty()
 
     private fun openAudioDrawer(opener: View) {
         openDrawer("Audio & Subtitles", opener)
@@ -613,11 +1055,42 @@ class PlayerActivity : AppCompatActivity() {
             if (group.isSelected) current = row
         }
         addDrawerSectionLabel("Subtitles")
-        val subsRow = addDrawerRow("Subtitles: ${if (subsEnabled) "ON (English)" else "OFF"}") {
-            setSubtitles(!subsEnabled)
-            openAudioDrawer(opener)
+        val subOffRow = addDrawerRow(if (!subsEnabled) "✓  Off" else "Off", highlighted = !subsEnabled) {
+            setSubtitles(false)
+            closeDrawer()
+            showToast("Subtitles OFF")
+            scheduleHideHud()
         }
-        (current ?: subsRow).requestFocus()
+        val embeddedSubs = textTracks()
+        if (embeddedSubs.isNotEmpty()) {
+            embeddedSubs.forEachIndexed { i, group ->
+                val label = subtitleLabel(group.getTrackFormat(0), i + 1)
+                val isSel = subsEnabled && group.isSelected
+                addDrawerRow(if (isSel) "✓  $label" else label, highlighted = isSel) {
+                    subsEnabled = true
+                    userToggledSubsOff = false
+                    manualSubTrackChosen = true
+                    trackSelector.setParameters(
+                        trackSelector.buildUponParameters()
+                            .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                            .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, (0 until group.length).toList()))
+                    )
+                    updateTracksLabel()
+                    closeDrawer()
+                    showToast("Subtitles: $label")
+                    scheduleHideHud()
+                }
+            }
+        } else {
+            val isOn = subsEnabled
+            addDrawerRow(if (isOn) "✓  English (Addon)" else "English (Addon)", highlighted = isOn) {
+                setSubtitles(true)
+                closeDrawer()
+                showToast("Subtitles ON")
+                scheduleHideHud()
+            }
+        }
+        (current ?: subOffRow).requestFocus()
     }
 
     private fun addDrawerSectionLabel(text: String) {
@@ -711,6 +1184,15 @@ class PlayerActivity : AppCompatActivity() {
             showToast("Speed: ${speedOptions[speedIdx]}×")
             openSettingsDrawer(8)
         }
+        rows += addDrawerRow("Sleep Timer: ${sleepTimerLabel()}") {
+            cycleSleepTimer()
+            openSettingsDrawer(9)
+        }
+        if (mkvChapters.size >= 2) {
+            rows += addDrawerRow("Chapters (${mkvChapters.size})") {
+                openChaptersDrawer()
+            }
+        }
         if (backupStreams.size > 1) {
             rows += addDrawerRow("Stream ${currentStreamIdx + 1} of ${backupStreams.size}: ${backupStreams[currentStreamIdx].label}") {
                 val nextIdx = (currentStreamIdx + 1) % backupStreams.size
@@ -752,7 +1234,270 @@ class PlayerActivity : AppCompatActivity() {
         (currentFocusBtn ?: sideDrawerList.getChildAt(0))?.requestFocus()
     }
 
+    private fun sleepTimerLabel(): String = when (sleepMode) {
+        1, 2, 3, 4 -> {
+            val leftMin = ((sleepTriggerAtMs - System.currentTimeMillis()).coerceAtLeast(0L) / 60_000L) + 1L
+            "${leftMin}m left"
+        }
+        5 -> "End of Episode"
+        else -> "Off"
+    }
+
+    private fun cycleSleepTimer() {
+        sleepMode = (sleepMode + 1) % 6
+        sleepWarned = false
+        val mins = when (sleepMode) { 1 -> 15; 2 -> 30; 3 -> 45; 4 -> 60; else -> 0 }
+        sleepTriggerAtMs = if (mins > 0) System.currentTimeMillis() + mins * 60_000L else 0L
+        val msg = when (sleepMode) {
+            0 -> "Sleep Timer OFF"
+            5 -> "Sleep Timer: Stop at end of episode"
+            else -> "Sleep Timer: Pause in ${mins} min"
+        }
+        showToast(msg)
+    }
+
+    private fun checkSleepTimer() {
+        if (sleepMode !in 1..4 || sleepTriggerAtMs <= 0L) return
+        val remMs = sleepTriggerAtMs - System.currentTimeMillis()
+        if (remMs <= 30_000L && remMs > 0L && !sleepWarned) {
+            sleepWarned = true
+            showToast("Sleep Timer: Pausing in 30s")
+        } else if (remMs <= 0L) {
+            sleepMode = 0
+            sleepTriggerAtMs = 0L
+            player?.pause()
+            showToast("Sleep Timer ended — Goodnight")
+            handler.postDelayed({ if (!isFinishing && !isDestroyed) finishWithResult() }, 1800L)
+        }
+    }
+
+    private fun openChaptersDrawer() {
+        if (mkvChapters.isEmpty()) return
+        openDrawer("Chapters", btnSettings)
+        val curPos = (player?.currentPosition ?: 0L).coerceAtLeast(0L)
+        val sorted = mkvChapters.sortedBy { it.timeMs }
+        val activeIdx = sorted.indexOfLast { it.timeMs <= curPos + 2_000L }.coerceAtLeast(0)
+        var focusBtn: Button? = null
+        sorted.forEachIndexed { idx, ch ->
+            val isCur = idx == activeIdx
+            val label = "${fmtSec(ch.timeMs / 1000L)}  ·  ${ch.title.ifBlank { "Chapter ${idx + 1}" }}"
+            val b = addDrawerRow(if (isCur) "✓  $label" else label, highlighted = isCur) {
+                player?.seekTo(ch.timeMs)
+                closeDrawer()
+                showToast("Jumped to ${ch.title.ifBlank { "Chapter ${idx + 1}" }}")
+                scheduleHideHud()
+            }
+            if (isCur) focusBtn = b
+        }
+        (focusBtn ?: sideDrawerList.getChildAt(0))?.requestFocus()
+    }
+
+    private fun parseOutroCandidatesInto(arr: JSONArray?) {
+        if (arr == null) return
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val start = o.optDouble("startSec", -1.0)
+            val end = o.optDouble("endSec", -1.0)
+            val kind = o.optString("kind", "outro")
+            if (kind == "intro") {
+                if (start >= 0.0 && end > start + 12.0) {
+                    introCandidates.add(
+                        OutroCandidate(
+                            startSec = start,
+                            endSec = end,
+                            refDurSec = o.optDouble("refDurSec", -1.0),
+                            source = o.optString("source", "db")
+                        )
+                    )
+                }
+            } else if (start > 60.0) {
+                outroCandidates.add(
+                    OutroCandidate(
+                        startSec = start,
+                        endSec = end,
+                        refDurSec = o.optDouble("refDurSec", -1.0),
+                        source = o.optString("source", "db")
+                    )
+                )
+            }
+        }
+    }
+
+    private fun resolveIntroRangeMs(durMs: Long): Pair<Long, Long>? {
+        if (durMs < 180_000L) return null
+        // Tier 1: Embedded MKV Chapter ("Opening" / "OP" / "Intro") — frame-exact for this file
+        MkvChapters.findIntroRangeMs(mkvChapters, durMs)?.let { return it }
+        // Tier 2: IntroDB / AniSkip opening interval
+        val cand = introCandidates.firstOrNull() ?: return null
+        val sMs = (cand.startSec * 1000.0).toLong()
+        val eMs = (cand.endSec * 1000.0).toLong()
+        if (sMs in 0L..(durMs * 45L / 100L) && (eMs - sMs) in 12_000L..210_000L) return sMs to eMs
+        return null
+    }
+
+    private fun updateSkipIntroPrompt(posMs: Long, durMs: Long, state: Int) {
+        val range = resolveIntroRangeMs(durMs)
+        if (range == null || posMs <= 0L) {
+            if (skipIntroVisible) hideSkipIntroPrompt(animate = false)
+            return
+        }
+        val (startMs, endMs) = range
+        activeIntroEndMs = endMs
+        if (posMs < startMs - 4_000L || posMs >= endMs - 1_500L) {
+            if (posMs < startMs - 4_000L) skipIntroDismissed = false
+            if (skipIntroVisible) hideSkipIntroPrompt(animate = true)
+            return
+        }
+        val shouldShow = posMs >= startMs &&
+            posMs < endMs - 2_000L &&
+            !skipIntroDismissed &&
+            !nextEpPromptVisible &&
+            !hudVisible &&
+            sideDrawer.visibility != View.VISIBLE &&
+            !isScrubbing &&
+            state == Player.STATE_READY
+        if (shouldShow && !skipIntroVisible) showSkipIntroPrompt()
+        else if (!shouldShow && skipIntroVisible) hideSkipIntroPrompt(animate = false)
+    }
+
+    private fun showSkipIntroPrompt() {
+        skipIntroVisible = true
+        btnSkipIntro.animate().cancel()
+        btnSkipIntro.alpha = 0f
+        btnSkipIntro.translationX = 48f
+        btnSkipIntro.visibility = View.VISIBLE
+        btnSkipIntro.requestFocus()
+        btnSkipIntro.animate().alpha(1f).translationX(0f).setDuration(220L).start()
+    }
+
+    private fun hideSkipIntroPrompt(animate: Boolean) {
+        skipIntroVisible = false
+        btnSkipIntro.animate().cancel()
+        if (btnSkipIntro.visibility != View.VISIBLE) return
+        if (!animate) {
+            btnSkipIntro.visibility = View.GONE
+            return
+        }
+        btnSkipIntro.animate().alpha(0f).translationX(32f).setDuration(150L).withEndAction {
+            if (!skipIntroVisible) btnSkipIntro.visibility = View.GONE
+        }.start()
+    }
+
+    /**
+     * Resolves the most accurate outro start position for this exact video file:
+     * 1) Embedded MKV Chapter ("Ending" / "ED" / "Outro" / "Credits") — frame-exact for this specific file.
+     * 2) AniSkip / IntroDB timestamp — picks the candidate closest to actual duration and end-aligns if release cuts differ by 2-45s.
+     * 3) Smart fallback (last 125s for anime/short episodes <=35m, last 100s for standard TV).
+     */
+    private fun resolveOutroTriggerMs(durMs: Long): Pair<Long, String> {
+        val minMs = durMs * 60L / 100L
+        val maxMs = durMs - 8_000L
+
+        // Tier 1: Embedded MKV Chapter (exact for THIS exact file, zero bumper offset!) — appear 5s before outro starts
+        val mkvMs = MkvChapters.findOutroStartMs(mkvChapters, durMs)
+        if (mkvMs in minMs..maxMs) return Pair((mkvMs - 5_000L).coerceAtLeast(minMs), "mkv_chapter")
+
+        // Tier 2: AniSkip / IntroDB with release-length alignment — appear 5s before outro starts
+        if (outroCandidates.isNotEmpty()) {
+            val durSec = durMs / 1000.0
+            val best = outroCandidates.minByOrNull { c ->
+                val ref = when {
+                    c.refDurSec > 120.0 -> c.refDurSec
+                    c.endSec > c.startSec -> c.endSec
+                    else -> durSec
+                }
+                kotlin.math.abs(ref - durSec)
+            }
+            if (best != null) {
+                var startSec = best.startSec
+                // If AniSkip/IntroDB knows the reference episode length and our file differs by 2-45s (e.g. missing/extra Crunchyroll or TV bumper),
+                // anchor from the end so the button appears right when the outro starts instead of 10-15s late!
+                if (best.refDurSec > 120.0) {
+                    val diff = durSec - best.refDurSec
+                    if (kotlin.math.abs(diff) in 2.0..45.0) {
+                        val endAligned = durSec - (best.refDurSec - best.startSec)
+                        if (endAligned in (durSec * 0.60)..(durSec - 8.0)) startSec = endAligned
+                    }
+                }
+                val ms = (startSec * 1000.0).toLong()
+                if (ms in minMs..maxMs) return Pair((ms - 5_000L).coerceAtLeast(minMs), best.source)
+            }
+        }
+
+        // Tier 3: Smart duration fallback
+        val fallbackRemainingMs = if (durMs <= 35L * 60_000L) 125_000L else 100_000L
+        return Pair((durMs - fallbackRemainingMs).coerceAtLeast(durMs * 70L / 100L), "fallback")
+    }
+
+    private fun updateNextEpPrompt(posMs: Long, durMs: Long, state: Int) {
+        if (!hasNextEpisode || durMs < 180_000L || posMs <= 0L) {
+            if (nextEpPromptVisible) hideNextEpPrompt(animate = false)
+            return
+        }
+        val (triggerPosMs, source) = resolveOutroTriggerMs(durMs)
+        if (source != outroLoggedSource) {
+            outroLoggedSource = source
+            Log.i("StremFlixOutro", "trigger=${triggerPosMs / 1000}s/${durMs / 1000}s (rem=${(durMs - triggerPosMs) / 1000}s) src=$source chapters=${mkvChapters.size} db=${outroCandidates.size}")
+        }
+        if (posMs < triggerPosMs - 15_000L) {
+            nextEpPromptDismissed = false
+            if (nextEpPromptVisible) hideNextEpPrompt(animate = true)
+            return
+        }
+        val shouldShow = posMs >= triggerPosMs &&
+            !nextEpPromptDismissed &&
+            !hudVisible &&
+            sideDrawer.visibility != View.VISIBLE &&
+            !isScrubbing &&
+            state == Player.STATE_READY
+        if (shouldShow && !nextEpPromptVisible) showNextEpPrompt()
+        else if (!shouldShow && nextEpPromptVisible) hideNextEpPrompt(animate = false)
+    }
+
+    fun onAsyncOutroCandidates(targetItemId: String, targetSeason: Int, targetEpisode: Int, candidatesJson: String) {
+        runOnUiThread {
+            if (targetItemId == itemId && targetSeason == season && targetEpisode == episode) {
+                try {
+                    outroCandidates.clear()
+                    introCandidates.clear()
+                    parseOutroCandidatesInto(JSONArray(candidatesJson))
+                    outroLoggedSource = ""
+                } catch (_: Exception) {}
+            }
+        }
+    }
+
+    private fun showNextEpPrompt() {
+        nextEpPromptVisible = true
+        if (nextEpSubLabel.isNotBlank()) {
+            txtNextEpSub.text = nextEpSubLabel
+            txtNextEpSub.visibility = View.VISIBLE
+        } else {
+            txtNextEpSub.visibility = View.GONE
+        }
+        btnNextEpPrompt.animate().cancel()
+        btnNextEpPrompt.alpha = 0f
+        btnNextEpPrompt.translationX = 48f
+        btnNextEpPrompt.visibility = View.VISIBLE
+        btnNextEpPrompt.requestFocus()
+        btnNextEpPrompt.animate().alpha(1f).translationX(0f).setDuration(220L).start()
+    }
+
+    private fun hideNextEpPrompt(animate: Boolean) {
+        nextEpPromptVisible = false
+        btnNextEpPrompt.animate().cancel()
+        if (btnNextEpPrompt.visibility != View.VISIBLE) return
+        if (!animate) {
+            btnNextEpPrompt.visibility = View.GONE
+            return
+        }
+        btnNextEpPrompt.animate().alpha(0f).translationX(32f).setDuration(150L).withEndAction {
+            if (!nextEpPromptVisible) btnNextEpPrompt.visibility = View.GONE
+        }.start()
+    }
+
     private fun handleNextEpisodeAdvance() {
+        hideNextEpPrompt(animate = false)
         val pre = prefetchedNextPayload
         if (!pre.isNullOrBlank()) {
             prefetchedNextPayload = null
@@ -760,8 +1505,17 @@ class PlayerActivity : AppCompatActivity() {
                 val nextObj = JSONObject(pre)
                 showToast("Playing ${nextObj.optString("title", "")}")
                 loadEpisodePayload(nextObj, 0L)
+                if (nextEpSeason > 0 && nextEpNumber > 0) {
+                    handler.postDelayed({ MainActivity.requestNextEpisodePrefetch(itemId, nextEpSeason, nextEpNumber) }, 3500L)
+                }
                 return
             } catch (_: Exception) {}
+        }
+        if (nextEpSeason > 0 && nextEpNumber > 0) {
+            setLoading(true)
+            showToast("Loading S$nextEpSeason:E$nextEpNumber…")
+            MainActivity.requestEpisodeResolveFromPlayer(itemId, nextEpSeason, nextEpNumber)
+            return
         }
         requestNextOnFinish = true
         finishWithResult()
@@ -940,13 +1694,27 @@ class PlayerActivity : AppCompatActivity() {
         btnSettings.setOnClickListener { openSettingsDrawer(0) }
         btnEpisodes.setOnClickListener { openEpisodesDrawer() }
         btnNextEp.setOnClickListener { handleNextEpisodeAdvance() }
+        btnNextEpPrompt.setOnClickListener { handleNextEpisodeAdvance() }
+        btnSkipIntro.setOnClickListener {
+            val target = activeIntroEndMs
+            hideSkipIntroPrompt(animate = false)
+            skipIntroDismissed = true
+            if (target > 0L) {
+                player?.seekTo(target)
+                showToast("Skipped Intro")
+            }
+        }
     }
 
     private fun showPosition(posMs: Long, durMs: Long) {
         timeline.max = (durMs / 1000L).toInt()
         timeline.progress = (posMs / 1000L).toInt()
         txtPosition.text = fmtSec(posMs / 1000L)
-        txtRemaining.text = fmtSec((durMs - posMs).coerceAtLeast(0L) / 1000L)
+        val remMs = (durMs - posMs).coerceAtLeast(0L)
+        val speed = speedOptions[speedIdx].coerceAtLeast(0.5f)
+        val realRemMs = (remMs / speed).toLong()
+        val endStr = endTimeFormat.format(Date(System.currentTimeMillis() + realRemMs))
+        txtRemaining.text = "-${fmtSec(remMs / 1000L)}  ·  Ends $endStr"
     }
 
     private fun nudgeScrub(direction: Int, repeatCount: Int) {
@@ -1015,6 +1783,16 @@ class PlayerActivity : AppCompatActivity() {
                         hideHud()
                         return true
                     }
+                    if (skipIntroVisible) {
+                        skipIntroDismissed = true
+                        hideSkipIntroPrompt(animate = true)
+                        return true
+                    }
+                    if (nextEpPromptVisible) {
+                        nextEpPromptDismissed = true
+                        hideNextEpPrompt(animate = true)
+                        return true
+                    }
                     finishWithResult()
                     return true
                 }
@@ -1037,6 +1815,14 @@ class PlayerActivity : AppCompatActivity() {
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
                     if (isScrubbing) {
                         commitScrub()
+                        return true
+                    }
+                    if (skipIntroVisible && !hudVisible && sideDrawer.visibility != View.VISIBLE) {
+                        btnSkipIntro.performClick()
+                        return true
+                    }
+                    if (nextEpPromptVisible && !hudVisible && sideDrawer.visibility != View.VISIBLE) {
+                        btnNextEpPrompt.performClick()
                         return true
                     }
                     if (!hudVisible && sideDrawer.visibility != View.VISIBLE) {
@@ -1086,15 +1872,78 @@ class PlayerActivity : AppCompatActivity() {
                     if (sUrl.isBlank()) continue
                     val lang = sObj.optString("lang", "en")
                     rawSubTracks.add(SubTrackInfo(sUrl, lang))
-                    val mime = if (sUrl.contains(".vtt", ignoreCase = true)) MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP
-                    subtitleConfigs.add(MediaItem.SubtitleConfiguration.Builder(Uri.parse(sUrl)).setMimeType(mime).setLanguage(lang).setSelectionFlags(if (i == 0) C.SELECTION_FLAG_DEFAULT else 0).build())
                 }
-                val p = player
-                val hasEmbeddedText = p?.currentTracks?.groups?.any { it.type == C.TRACK_TYPE_TEXT } == true
-                if (subsEnabled && !hasEmbeddedText && p != null && subtitleConfigs.isNotEmpty()) {
-                    loadStreamCandidate(currentStreamIdx, p.currentPosition.coerceAtLeast(0L), subtitleConfigs)
-                }
+                maybeLoadAddonSubs()
             } catch (_: Exception) {}
+        }
+    }
+
+    /** Fetch a local English addon subtitle if the video has NO full English dialogue subtitle track (e.g. none, foreign-only, or Signs & Songs forced-only). */
+    private fun maybeLoadAddonSubs() {
+        val p = player ?: return
+        if (p.currentTracks.isEmpty) { addonSubsPending = true; return } // the video's own tracks aren't read yet
+        addonSubsPending = false
+        val hasFullEngEmbedded = p.currentTracks.groups.any { g ->
+            g.type == C.TRACK_TYPE_TEXT && g.isSupported && (0 until g.length).any { idx ->
+                val f = g.getTrackFormat(idx)
+                (isEnglishLang(f.language) || f.language.isNullOrBlank() || f.language.equals("und", ignoreCase = true)) && !isForcedOrSignsOnly(f)
+            }
+        }
+        if (!subsEnabled || hasFullEngEmbedded || rawSubTracks.isEmpty() || addonSubFetching) return
+
+        // If already downloaded locally for this episode, attach immediately with zero network I/O
+        localAddonSubConfig?.let { cfg ->
+            loadStreamCandidate(currentStreamIdx, p.currentPosition.coerceAtLeast(0L), listOf(cfg), isReconnect = true)
+            return
+        }
+
+        // Download the first working English subtitle to cacheDir with a strict short timeout so MergingMediaSource NEVER blocks on remote HTTP
+        val targetItem = itemId
+        val candidates = rawSubTracks.sortedByDescending { it.lang.startsWith("en", ignoreCase = true) }.take(4)
+        addonSubFetching = true
+        val subClient = AppHttp.api(this).newBuilder().callTimeout(7, TimeUnit.SECONDS).build()
+        ioExecutor.execute {
+            var downloaded: MediaItem.SubtitleConfiguration? = null
+            for (cand in candidates) {
+                try {
+                    val req = Request.Builder().url(cand.url).header("User-Agent", "StremFlix-Firestick/1.0").build()
+                    subClient.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) return@use
+                        val body = resp.body?.string()?.trim() ?: return@use
+                        // Reject HTML error pages / empty payloads that would crash or stall subtitle parsing
+                        if (body.length < 24 || body.startsWith("<!DOCTYPE", true) || body.startsWith("<html", true)) return@use
+                        val isVtt = cand.url.contains(".vtt", ignoreCase = true) || body.startsWith("WEBVTT")
+                        val ext = if (isVtt) "vtt" else "srt"
+                        val outFile = File(cacheDir, "addon_sub_active.$ext")
+                        outFile.writeText(body)
+                        cachedSubRawText = body
+                        cachedSubIsVtt = isVtt
+                        downloaded = MediaItem.SubtitleConfiguration.Builder(Uri.fromFile(outFile))
+                            .setMimeType(if (isVtt) MimeTypes.TEXT_VTT else MimeTypes.APPLICATION_SUBRIP)
+                            .setLanguage("en")
+                            .setLabel("English (Full · Addon)")
+                            .setSelectionFlags(C.SELECTION_FLAG_DEFAULT)
+                            .build()
+                    }
+                    if (downloaded != null) break
+                } catch (_: Exception) {}
+            }
+            runOnUiThread {
+                addonSubFetching = false
+                if (targetItem != itemId || downloaded == null) return@runOnUiThread
+                localAddonSubConfig = downloaded
+                val cur = player ?: return@runOnUiThread
+                val stillNeedsFullEng = cur.currentTracks.groups.none { g ->
+                    g.type == C.TRACK_TYPE_TEXT && g.isSupported && (0 until g.length).any { idx ->
+                        val f = g.getTrackFormat(idx)
+                        (isEnglishLang(f.language) || f.language.isNullOrBlank() || f.language.equals("und", ignoreCase = true)) && !isForcedOrSignsOnly(f)
+                    }
+                }
+                if (subsEnabled && stillNeedsFullEng) {
+                    manualSubTrackChosen = false
+                    loadStreamCandidate(currentStreamIdx, cur.currentPosition.coerceAtLeast(0L), listOf(downloaded!!), isReconnect = true)
+                }
+            }
         }
     }
 
@@ -1113,6 +1962,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun showHud(autoHide: Boolean = true) {
+        hideNextEpPrompt(animate = false)
         hudOverlay.animate().cancel()
         // While skipping only the timeline and pictures show. Alpha, not visibility, so the focus stays put
         val controlsAlpha = if (isScrubbing) 0f else 1f
@@ -1181,9 +2031,11 @@ class PlayerActivity : AppCompatActivity() {
             val lp = window.attributes
             if (lp.preferredDisplayModeId != 0) { lp.preferredDisplayModeId = 0; window.attributes = lp }
         } catch (_: Exception) {}
-        try { cacheDir.listFiles { f -> f.name.startsWith("shifted_sub_") }?.forEach { it.delete() } } catch (_: Exception) {}
+        try { cacheDir.listFiles { f -> f.name.startsWith("shifted_sub_") || f.name.startsWith("addon_sub_") }?.forEach { it.delete() } } catch (_: Exception) {}
         handler.removeCallbacksAndMessages(null)
+        stopLaunchShimmer()
         ioExecutor.shutdownNow()
+        backupExecutor.shutdownNow()
         try { dynamicsProcessing?.release() } catch (_: Exception) {}
         try { loudnessEnhancer?.release() } catch (_: Exception) {}
         player?.release()

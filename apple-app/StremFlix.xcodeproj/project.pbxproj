@@ -1,0 +1,332 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		AA0000010000000000000001 /* StremFlixApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000010000000000000001 /* StremFlixApp.swift */; };
+		AA0000020000000000000001 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000020000000000000001 /* ContentView.swift */; };
+		AA0000030000000000000001 /* StreamLaunchRequest.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000030000000000000001 /* StreamLaunchRequest.swift */; };
+		AA0000040000000000000001 /* ExternalPlayerLauncher.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000040000000000000001 /* ExternalPlayerLauncher.swift */; };
+		AA0000050000000000000001 /* AppleBridgeModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000050000000000000001 /* AppleBridgeModel.swift */; };
+		AA0000060000000000000001 /* StremFlixWebView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000060000000000000001 /* StremFlixWebView.swift */; };
+		AA0000070000000000000001 /* BuiltInPlayerSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000070000000000000001 /* BuiltInPlayerSheet.swift */; };
+		AA0000100000000000000001 /* TrailerSheetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB0000120000000000000001 /* TrailerSheetView.swift */; };
+		AA0000080000000000000001 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = BB0000080000000000000001 /* Assets.xcassets */; };
+		AA0000090000000000000001 /* www in Resources */ = {isa = PBXBuildFile; fileRef = BB0000090000000000000001 /* www */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		BB0000000000000000000001 /* StremFlix.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = StremFlix.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB0000010000000000000001 /* StremFlixApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StremFlixApp.swift; sourceTree = "<group>"; };
+		BB0000020000000000000001 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
+		BB0000030000000000000001 /* StreamLaunchRequest.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamLaunchRequest.swift; sourceTree = "<group>"; };
+		BB0000040000000000000001 /* ExternalPlayerLauncher.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExternalPlayerLauncher.swift; sourceTree = "<group>"; };
+		BB0000050000000000000001 /* AppleBridgeModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppleBridgeModel.swift; sourceTree = "<group>"; };
+		BB0000060000000000000001 /* StremFlixWebView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StremFlixWebView.swift; sourceTree = "<group>"; };
+		BB0000070000000000000001 /* BuiltInPlayerSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BuiltInPlayerSheet.swift; sourceTree = "<group>"; };
+		BB0000120000000000000001 /* TrailerSheetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TrailerSheetView.swift; sourceTree = "<group>"; };
+		BB0000080000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		BB0000090000000000000001 /* www */ = {isa = PBXFileReference; lastKnownFileType = folder; path = www; sourceTree = "<group>"; };
+		BB0000100000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		BB0000110000000000000001 /* StremFlix.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = StremFlix.entitlements; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		CC0000010000000000000001 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		DD0000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				DD0000010000000000000001 /* StremFlix */,
+				DD0000020000000000000001 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		DD0000010000000000000001 /* StremFlix */ = {
+			isa = PBXGroup;
+			children = (
+				DD0000030000000000000001 /* App */,
+				DD0000040000000000000001 /* Bridge */,
+				DD0000050000000000000001 /* Web */,
+				DD0000060000000000000001 /* Player */,
+				DD0000070000000000000001 /* Resources */,
+			);
+			path = StremFlix;
+			sourceTree = "<group>";
+		};
+		DD0000020000000000000001 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				BB0000000000000000000001 /* StremFlix.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		DD0000030000000000000001 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				BB0000010000000000000001 /* StremFlixApp.swift */,
+				BB0000020000000000000001 /* ContentView.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		DD0000040000000000000001 /* Bridge */ = {
+			isa = PBXGroup;
+			children = (
+				BB0000030000000000000001 /* StreamLaunchRequest.swift */,
+				BB0000040000000000000001 /* ExternalPlayerLauncher.swift */,
+				BB0000050000000000000001 /* AppleBridgeModel.swift */,
+			);
+			path = Bridge;
+			sourceTree = "<group>";
+		};
+		DD0000050000000000000001 /* Web */ = {
+			isa = PBXGroup;
+			children = (
+				BB0000060000000000000001 /* StremFlixWebView.swift */,
+			);
+			path = Web;
+			sourceTree = "<group>";
+		};
+		DD0000060000000000000001 /* Player */ = {
+			isa = PBXGroup;
+			children = (
+				BB0000070000000000000001 /* BuiltInPlayerSheet.swift */,
+				BB0000120000000000000001 /* TrailerSheetView.swift */,
+			);
+			path = Player;
+			sourceTree = "<group>";
+		};
+		DD0000070000000000000001 /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				BB0000080000000000000001 /* Assets.xcassets */,
+				BB0000090000000000000001 /* www */,
+				BB0000100000000000000001 /* Info.plist */,
+				BB0000110000000000000001 /* StremFlix.entitlements */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		EE0000010000000000000001 /* StremFlix */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = FF0000020000000000000001 /* Build configuration list for PBXNativeTarget "StremFlix" */;
+			buildPhases = (
+				EE0000020000000000000001 /* Sources */,
+				CC0000010000000000000001 /* Frameworks */,
+				EE0000030000000000000001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = StremFlix;
+			productName = StremFlix;
+			productReference = BB0000000000000000000001 /* StremFlix.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		EE0000000000000000000001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 2700;
+				LastUpgradeCheck = 2700;
+				TargetAttributes = {
+					EE0000010000000000000001 = {
+						CreatedOnToolsVersion = 27.0;
+					};
+				};
+			};
+			buildConfigurationList = FF0000010000000000000001 /* Build configuration list for PBXProject "StremFlix" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = DD0000000000000000000001;
+			productRefGroup = DD0000020000000000000001 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				EE0000010000000000000001 /* StremFlix */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		EE0000030000000000000001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0000080000000000000001 /* Assets.xcassets in Resources */,
+				AA0000090000000000000001 /* www in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		EE0000020000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0000010000000000000001 /* StremFlixApp.swift in Sources */,
+				AA0000020000000000000001 /* ContentView.swift in Sources */,
+				AA0000030000000000000001 /* StreamLaunchRequest.swift in Sources */,
+				AA0000040000000000000001 /* ExternalPlayerLauncher.swift in Sources */,
+				AA0000050000000000000001 /* AppleBridgeModel.swift in Sources */,
+				AA0000060000000000000001 /* StremFlixWebView.swift in Sources */,
+				AA0000070000000000000001 /* BuiltInPlayerSheet.swift in Sources */,
+				AA0000100000000000000001 /* TrailerSheetView.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		FF0000100000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "DEBUG $(inherited)";
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		FF0000110000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				ASSETCATALOG_COMPILER_GENERATE_SWIFT_ASSET_SYMBOL_EXTENSIONS = YES;
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		FF0000200000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = StremFlix/Resources/StremFlix.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "";
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 22;
+				DEVELOPMENT_TEAM = 6GK8KBYZT6;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = StremFlix/Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.6.2;
+				PRODUCT_BUNDLE_IDENTIFIER = com.harjo.stremflix;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		FF0000210000000000000001 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_ACCENT_COLOR_NAME = AccentColor;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = StremFlix/Resources/StremFlix.entitlements;
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*]" = "";
+				"CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]" = "";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 22;
+				DEVELOPMENT_TEAM = 6GK8KBYZT6;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = StremFlix/Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 1.6.2;
+				PRODUCT_BUNDLE_IDENTIFIER = com.harjo.stremflix;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = auto;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator macosx";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		FF0000010000000000000001 /* Build configuration list for PBXProject "StremFlix" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FF0000100000000000000001 /* Debug */,
+				FF0000110000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		FF0000020000000000000001 /* Build configuration list for PBXNativeTarget "StremFlix" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				FF0000200000000000000001 /* Debug */,
+				FF0000210000000000000001 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = EE0000000000000000000001 /* Project object */;
+}
