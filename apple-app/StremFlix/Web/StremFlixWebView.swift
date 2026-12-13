@@ -3,6 +3,12 @@ import WebKit
 
 @MainActor
 final class AppleBridgeHandler: NSObject, WKScriptMessageHandler {
+    private static let allowedPagePath: String? = Bundle.main
+        .url(forResource: "index", withExtension: "html", subdirectory: "www")?
+        .resolvingSymlinksInPath()
+        .standardizedFileURL
+        .path
+
     private let onMessage: @MainActor (String, [String: Any]) -> Void
 
     init(onMessage: @escaping @MainActor (String, [String: Any]) -> Void) {
@@ -10,9 +16,13 @@ final class AppleBridgeHandler: NSObject, WKScriptMessageHandler {
     }
 
     func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
-        // Only the app's own page may use the bridge, not a frame or another site
+        // Only the app's own bundled index.html in the main frame may use the bridge
         guard message.frameInfo.isMainFrame,
               message.frameInfo.securityOrigin.protocol == "file",
+              let allowedPath = Self.allowedPagePath,
+              let reqURL = message.frameInfo.request.url,
+              reqURL.isFileURL,
+              reqURL.resolvingSymlinksInPath().standardizedFileURL.path == allowedPath,
               let dict = message.body as? [String: Any],
               let action = dict["action"] as? String else {
             return

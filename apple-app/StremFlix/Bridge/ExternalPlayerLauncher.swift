@@ -26,7 +26,7 @@ enum ExternalPlayerLauncher {
         req.setValue("StremFlix-Apple/1.0", forHTTPHeaderField: "User-Agent")
         do {
             let (_, response) = try await URLSession.shared.data(for: req)
-            if let finalURL = response.url, finalURL.scheme?.hasPrefix("http") == true {
+            if let finalURL = response.url, ["http", "https"].contains(finalURL.scheme?.lowercased()) {
                 return finalURL
             }
         } catch {

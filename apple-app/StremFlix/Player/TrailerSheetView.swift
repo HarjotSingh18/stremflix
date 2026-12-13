@@ -15,8 +15,12 @@ private struct TrailerWebView: View {
     }
 }
 
+private func sanitizeYouTubeID(_ youtubeId: String) -> String {
+    youtubeId.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
+}
+
 private func trailerHTML(for youtubeId: String) -> String {
-    let safeId = youtubeId.filter { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }
+    let safeId = sanitizeYouTubeID(youtubeId)
     return """
     <!DOCTYPE html>
     <html>
@@ -88,7 +92,8 @@ struct TrailerSheetView: View {
                     .lineLimit(1)
                 Spacer()
                 Button("Open on YouTube", systemImage: "arrow.up.right.square") {
-                    if let url = URL(string: "https://www.youtube.com/watch?v=\(request.youtubeId)") {
+                    let safeId = sanitizeYouTubeID(request.youtubeId)
+                    if !safeId.isEmpty, let url = URL(string: "https://www.youtube.com/watch?v=\(safeId)") {
                         openURL(url)
                     }
                 }

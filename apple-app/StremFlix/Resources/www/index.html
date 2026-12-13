@@ -10539,7 +10539,7 @@
 
         const thumbHTML = `
     <div class="card-thumb">
-      <img loading="lazy" decoding="async" src="${esc(imgSrc)}" alt="${esc(item.name)}" onerror="this.onerror=null;this.src='${esc(fallbackSrc)}'">
+      <img loading="lazy" decoding="async" src="${esc(imgSrc)}" alt="${esc(item.name)}" data-fb="${esc(fallbackSrc)}" onerror="this.onerror=null;if(this.dataset.fb){this.src=this.dataset.fb;this.dataset.fb=''}">
       <div class="card-thumb-grad"></div>
       ${watched ? `<span class="card-watched-tag">✓ Watched</span>` : ''}
       ${hasNewEp ? `<span class="new-ep-pill">New Episode</span>` : ''}
@@ -10556,7 +10556,7 @@
           </svg>`;
           btn.innerHTML = `${rankSvg}
             <div class="card-thumb">
-              <img loading="lazy" decoding="async" src="${esc(posterSrc)}" alt="${esc(item.name)}" onerror="this.onerror=null;this.src='${esc(posterFallback)}'">
+              <img loading="lazy" decoding="async" src="${esc(posterSrc)}" alt="${esc(item.name)}" data-fb="${esc(posterFallback)}" onerror="this.onerror=null;if(this.dataset.fb){this.src=this.dataset.fb;this.dataset.fb=''}">
               ${watched ? `<span class="card-watched-tag">✓ Watched</span>` : ''}
               ${hasNewEp ? `<span class="new-ep-pill">New Episode</span>` : ''}
             </div>`;
@@ -10569,7 +10569,7 @@
             : `<div class="card-title-overlay" style="${hasNewEp ? 'bottom:22px' : ''}">${esc(item.name)}</div>`;
           const landscapeThumb = `
             <div class="card-thumb">
-              <img loading="lazy" decoding="async" src="${esc(imgSrc)}" alt="${esc(item.name)}" onerror="this.onerror=null;this.src='${esc(fallbackSrc)}'">
+              <img loading="lazy" decoding="async" src="${esc(imgSrc)}" alt="${esc(item.name)}" data-fb="${esc(fallbackSrc)}" onerror="this.onerror=null;if(this.dataset.fb){this.src=this.dataset.fb;this.dataset.fb=''}">
               <div class="card-thumb-grad"></div>
               ${watched ? `<span class="card-watched-tag">✓ Watched</span>` : ''}
               ${hasNewEp ? `<span class="new-ep-pill">New Episode</span>` : ''}

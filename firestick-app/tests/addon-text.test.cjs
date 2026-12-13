@@ -17,7 +17,7 @@ for (const name of ["Schitt's Creek", `'+(globalThis.hacked=1)+'`, `"+(globalThi
   assert.strictEqual(img.outerHTML, `<div class=hero-logo-text>${esc(name)}</div>`);
 }
 assert.strictEqual(globalThis.hacked, undefined, 'a title ran as code');
-assert(!/on\w+="[^"\n]*'[^'"\n]*\$\{esc\((?!fallbackSrc|posterFallback)/.test(src), 'esc() is not enough inside an onerror string: use swapForText');
+assert(!/on\w+="[^"\n]*'[^'"\n]*\$\{esc\(/.test(src), 'esc() is not enough inside an onerror string: use swapForText or data-fb');
 
 const eps = getSeasonsMap({ videos: [{ season: 1, episode: '2' }, { season: 1, episode: '<img src=x onerror=hacked()>' }] }).get(1);
 assert.deepStrictEqual(eps.map(v => v.episode), [0, 2]);
