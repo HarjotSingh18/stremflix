@@ -24,7 +24,8 @@
 
 **Starts videos quickly**
 - Resting on a Continue Watching card looks up its stream before you press Play.
-- If your debrid service already has the file, the video link is fetched early too. It never starts a download by itself.
+- If your debrid service already has the file, opening its title page fetches the link and the first seconds of video too. It never starts a download by itself.
+- Resuming starts at the nearest point just before where you stopped, up to 12 seconds earlier, so the picture appears sooner.
 - The title's artwork stays on screen until the video is ready.
 - A stream that fails or isn't ready is skipped, and the next one plays.
 
@@ -35,6 +36,7 @@
 
 **Fits the household**
 - Profiles with their own history, list, quality settings and optional PIN.
+- Continue Watching and My List follow you between devices signed in to the same Stremio account (not kids profiles). On a Mac, IINA starts where the TV stopped, and reports back where you closed it.
 - A kids profile that filters mature genres.
 - Home rows you can reorder, pin, rename or hide.
 - "Play Something" for when nobody can decide.

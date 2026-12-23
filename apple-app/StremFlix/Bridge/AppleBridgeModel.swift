@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 import WebKit
@@ -31,6 +32,10 @@ final class AppleBridgeModel {
             handleHTTPRequest(body)
         case "playVideo":
             handlePlayVideo(body)
+        case "prepareLink":
+            if let url = webURL(body["url"] as? String) {
+                ExternalPlayerLauncher.prepare(url)
+            }
         case "openTrailer":
             if let ytId = body["ytId"] as? String, !ytId.isEmpty {
                 let title = (body["title"] as? String) ?? "Official Trailer"
@@ -128,10 +133,14 @@ final class AppleBridgeModel {
             let result = await ExternalPlayerLauncher.open(
                 streamURL: streamURL,
                 preferred: preferred,
-                subtitleURL: subURL
+                subtitleURL: subURL,
+                startSec: startSec
             )
             hideLaunchCurtainInWeb()
             if result.opened {
+                #if os(macOS)
+                iinaPlayback = result.iinaAddress.map { (request, $0, .now) }
+                #endif
                 notifyToast("Opening in \(result.playerName)…", isError: false)
             } else {
                 notifyToast(result.errorMessage ?? "Could not launch player", isError: true)
@@ -139,6 +148,32 @@ final class AppleBridgeModel {
             }
         }
     }
+
+    /// Tells the page where a video was stopped, so Continue Watching and the other devices know.
+    func reportPosition(_ request: StreamLaunchRequest, position: Double, duration: Double, at date: Date = .now) {
+        guard position.isFinite, position > 0 else { return }
+        let length = duration.isFinite ? Int(duration) : 0
+        let js = "window.__onExternalProgress && window.__onExternalProgress(\(jsQuote(request.id)), \(request.season), \(request.episode), \(Int(position)), \(length), \(Int(date.timeIntervalSince1970 * 1000)));"
+        webView?.evaluateJavaScript(js, completionHandler: nil)
+    }
+
+    #if os(macOS)
+    private var iinaPlayback: (request: StreamLaunchRequest, address: String, since: Date)?
+
+    /// IINA saves where a video was closed in a file named after the MD5 of its address. Read when this app comes back to the front.
+    func readIINAPosition() {
+        guard let playback = iinaPlayback else { return }
+        let name = Insecure.MD5.hash(data: Data(playback.address.utf8)).map { String(format: "%02X", $0) }.joined()
+        let file = URL.applicationSupportDirectory.appending(path: "com.colliderli.iina/watch_later/\(name)")
+        guard let saved = try? FileManager.default.attributesOfItem(atPath: file.path)[.modificationDate] as? Date,
+              saved > playback.since,
+              let text = try? String(contentsOf: file, encoding: .utf8),
+              let start = text.split(separator: "\n").first(where: { $0.hasPrefix("start=") }),
+              let position = Double(start.dropFirst("start=".count)) else { return }
+        iinaPlayback?.since = saved
+        reportPosition(playback.request, position: position, duration: 0, at: saved)
+    }
+    #endif
 
     func hideLaunchCurtainInWeb() {
         webView?.evaluateJavaScript("window.__hideLaunchCurtain && window.__hideLaunchCurtain();", completionHandler: nil)

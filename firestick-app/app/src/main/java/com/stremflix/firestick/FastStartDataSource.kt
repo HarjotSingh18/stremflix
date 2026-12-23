@@ -10,9 +10,8 @@ import androidx.media3.datasource.TransferListener
 import java.io.IOException
 
 /**
- * Serves prefetched MKV header (0..256 KB) and Cues seek table directly from RAM so ExoPlayer
- * parses tracks and Cues in <2ms with ZERO aborted HTTP sockets, then seamlessly spills over
- * to the upstream OkHttpDataSource on the warm keep-alive connection.
+ * Serves the prefetched MKV header, Cues seek table and first seconds of video directly from RAM,
+ * then seamlessly spills over to the upstream OkHttpDataSource on the warm keep-alive connection.
  */
 @OptIn(UnstableApi::class)
 class FastStartDataSource(
@@ -48,12 +47,8 @@ class FastStartDataSource(
     companion object {
         internal fun matchSlice(prepared: StreamLinks.PreparedStream, pos: Long, reqLen: Long): SliceState? {
             if (prepared.totalLength <= 0L) return null
-            val (buf, bufStart) = when {
-                pos in 0L until prepared.headBytes.size.toLong() -> prepared.headBytes to 0L
-                prepared.tailBytes != null && prepared.tailOffset >= 0L && pos in prepared.tailOffset until (prepared.tailOffset + prepared.tailBytes.size) ->
-                    prepared.tailBytes to prepared.tailOffset
-                else -> return null
-            }
+            val (bufStart, buf) = listOf(0L to prepared.headBytes, prepared.tailOffset to prepared.tailBytes, prepared.startOffset to prepared.startBytes)
+                .firstNotNullOfOrNull { (start, bytes) -> bytes?.takeIf { start >= 0L && pos in start until start + it.size }?.let { start to it } } ?: return null
             val inBufOff = (pos - bufStart).toInt()
             val avail = buf.size - inBufOff
             val logicalTotal = if (reqLen != C.LENGTH_UNSET.toLong()) {
@@ -70,6 +65,7 @@ class FastStartDataSource(
     private var upstreamOpen = false
     private var slice: SliceState? = null
     private var spilloverSpec: DataSpec? = null
+    private var prepared: StreamLinks.PreparedStream? = null
 
     override fun addTransferListener(transferListener: TransferListener) {
         upstream.addTransferListener(transferListener)
@@ -86,6 +82,7 @@ class FastStartDataSource(
         val matched = prepared?.let { matchSlice(it, dataSpec.position, dataSpec.length) }
         if (matched != null) {
             slice = matched
+            this.prepared = prepared
             spilloverSpec = resolvedSpec
             return matched.totalRemaining
         }
@@ -107,6 +104,11 @@ class FastStartDataSource(
         if (s != null) {
             slice = null
             if (s.totalRemaining == 0L) return C.RESULT_END_OF_INPUT
+            // The bytes that follow may be in RAM too (header, then the first seconds of video)
+            prepared?.let { matchSlice(it, s.spilloverPos, s.totalRemaining) }?.let {
+                slice = it
+                return it.readInto(buffer, offset, length)
+            }
             val baseSpec = spilloverSpec ?: return C.RESULT_END_OF_INPUT
             val nextLen = if (baseSpec.length != C.LENGTH_UNSET.toLong()) s.totalRemaining else C.LENGTH_UNSET.toLong()
             val nextSpec = baseSpec.buildUpon()
@@ -131,6 +133,7 @@ class FastStartDataSource(
     override fun close() {
         slice = null
         spilloverSpec = null
+        prepared = null
         activeUri = null
         if (upstreamOpen) {
             upstreamOpen = false

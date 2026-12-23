@@ -18,6 +18,13 @@ object MkvChapters {
     private const val ID_SEEK_ID = 0x53ABL
     private const val ID_SEEK_POS = 0x53ACL
     private const val ID_CUES = 0x1C53BB6BL
+    private const val ID_CUE_POINT = 0xBBL
+    private const val ID_CUE_TIME = 0xB3L
+    private const val ID_CUE_TRACK_POSITIONS = 0xB7L
+    private const val ID_CUE_TRACK = 0xF7L
+    private const val ID_CUE_CLUSTER_POSITION = 0xF1L
+    private const val ID_INFO = 0x1549A966L
+    private const val ID_TIMECODE_SCALE = 0x2AD7B1L
     private const val ID_CHAPTERS = 0x1043A770L
     private const val ID_EDITION_ENTRY = 0x45B9L
     private const val ID_CHAPTER_ATOM = 0xB6L
@@ -85,12 +92,58 @@ object MkvChapters {
         return parseChaptersElement(chunk, 0, chunk.size)
     }
 
-    internal data class HeaderScan(val chapters: List<Chapter>, val chaptersAbsOffset: Long?, val cuesAbsOffset: Long? = null)
+    internal data class HeaderScan(val chapters: List<Chapter>, val chaptersAbsOffset: Long?, val cuesAbsOffset: Long? = null, val segDataOffset: Long = 0L, val timecodeScaleNs: Long = 1_000_000L)
 
     /** Returns the absolute byte offset of Matroska Cues (seek index) from the MKV header, or null if not an MKV / not in SeekHead. */
     fun findCuesOffset(headBytes: ByteArray): Long? {
         if (headBytes.size < 16 || readUint(headBytes, 0, 4) != ID_EBML) return null
         return scanSegmentHeader(headBytes).cuesAbsOffset
+    }
+
+    /** A place playback can start from: when it is in the video, and where that is in the file. */
+    data class Cue(val timeMs: Long, val offset: Long)
+
+    /** The last keyframe at or before [targetMs], from the Cues element at [start] in [cues]. Null unless all of it is there. */
+    fun findCue(head: ByteArray, cues: ByteArray, start: Int, targetMs: Long): Cue? {
+        if (head.size < 16 || readUint(head, 0, 4) != ID_EBML) return null
+        val scan = scanSegmentHeader(head)
+        val r = Reader(cues, start, cues.size)
+        if (r.readId() != ID_CUES) return null
+        val size = r.readSize() ?: return null
+        if (size < 0L || r.pos + size > cues.size) return null
+        var videoTrack: Long? = null // the first entry's: some files index subtitles too
+        var best: Cue? = null
+        forEachChild(cues, r.pos, (r.pos + size).toInt()) { id, from, to ->
+            if (id != ID_CUE_POINT) return@forEachChild
+            var time = -1L
+            var track = -1L
+            var cluster = -1L
+            forEachChild(cues, from, to) { cid, cfrom, cto ->
+                if (cid == ID_CUE_TIME && cto - cfrom in 1..8) time = readUint(cues, cfrom, cto - cfrom)
+                if (cid == ID_CUE_TRACK_POSITIONS && cluster < 0L) forEachChild(cues, cfrom, cto) { tid, tfrom, tto ->
+                    if (tid == ID_CUE_TRACK && tto - tfrom in 1..8) track = readUint(cues, tfrom, tto - tfrom)
+                    if (tid == ID_CUE_CLUSTER_POSITION && tto - tfrom in 1..8) cluster = readUint(cues, tfrom, tto - tfrom)
+                }
+            }
+            if (time < 0L || cluster < 0L) return@forEachChild
+            if (videoTrack == null) videoTrack = track
+            // Rounded up: a millisecond early would make the player start from the keyframe before
+            val timeMs = (time * scan.timecodeScaleNs + 999_999L) / 1_000_000L
+            if (track == videoTrack && timeMs <= targetMs && timeMs >= (best?.timeMs ?: 0L)) best = Cue(timeMs, scan.segDataOffset + cluster)
+        }
+        return best
+    }
+
+    private inline fun forEachChild(bytes: ByteArray, start: Int, end: Int, visit: (id: Long, from: Int, to: Int) -> Unit) {
+        val r = Reader(bytes, start, end)
+        while (r.remaining() >= 2) {
+            val id = r.readId() ?: break
+            val size = r.readSize() ?: break
+            if (size < 0L || r.pos + size > end) break
+            val to = (r.pos + size).toInt()
+            visit(id, r.pos, to)
+            r.pos = to
+        }
     }
 
     internal fun scanSegmentHeader(bytes: ByteArray): HeaderScan {
@@ -109,6 +162,7 @@ object MkvChapters {
         var cuesRelPos: Long? = null
         var inlineChapters: List<Chapter> = emptyList()
         var chaptersElemOffset: Long? = null
+        var timecodeScaleNs = 1_000_000L
         while (r.remaining() >= 2) {
             val elemStart = r.pos
             val id = r.readId() ?: break
@@ -123,6 +177,13 @@ object MkvChapters {
                         inlineChapters = parseChaptersPayload(bytes, r.pos, payloadEnd.toInt())
                     }
                     if (payloadEnd > bytes.size) break
+                    r.pos = payloadEnd.toInt()
+                }
+                ID_INFO -> {
+                    if (payloadEnd > bytes.size) break
+                    forEachChild(bytes, r.pos, payloadEnd.toInt()) { cid, from, to ->
+                        if (cid == ID_TIMECODE_SCALE && to - from in 1..8) timecodeScaleNs = readUint(bytes, from, to - from)
+                    }
                     r.pos = payloadEnd.toInt()
                 }
                 ID_CUES -> {
@@ -148,7 +209,9 @@ object MkvChapters {
         return HeaderScan(
             chapters = inlineChapters,
             chaptersAbsOffset = chaptersElemOffset ?: chaptersRelPos?.let { segDataOffset + it },
-            cuesAbsOffset = cuesRelPos?.let { segDataOffset + it }
+            cuesAbsOffset = cuesRelPos?.let { segDataOffset + it },
+            segDataOffset = segDataOffset,
+            timecodeScaleNs = timecodeScaleNs
         )
     }
 

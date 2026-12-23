@@ -86,4 +86,26 @@ class MkvChaptersTest {
         val bytes = byteArrayOf(0x10, 0x43, 0xA7.toByte(), 0x70, 0xFF.toByte(), 0x45, 0xB9.toByte(), 0xFF.toByte()) + nested
         assertEquals(emptyList<MkvChapters.Chapter>(), MkvChapters.parseChaptersElement(bytes, 0, bytes.size))
     }
+
+    @Test fun findsTheKeyframeToResumeFrom() {
+        fun elem(id: Long, vararg payload: ByteArray): ByteArray {
+            val body = payload.fold(ByteArray(0)) { a, b -> a + b }
+            val idBytes = generateSequence(id) { it shr 8 }.takeWhile { it > 0 }.map { it.toByte() }.toList().reversed().toByteArray()
+            return idBytes + byteArrayOf((0x40 or (body.size shr 8)).toByte(), body.size.toByte()) + body
+        }
+        fun uint(v: Long) = ByteArray(4) { (v shr (24 - 8 * it)).toByte() }
+        fun cue(time: Long, track: Long, cluster: Long) =
+            elem(0xBBL, elem(0xB3L, uint(time)), elem(0xB7L, elem(0xF7L, uint(track)), elem(0xF1L, uint(cluster))))
+
+        val ebml = elem(0x1A45DFA3L, byteArrayOf(1, 2, 3, 4))
+        val head = ebml + elem(0x18538067L, elem(0x1549A966L, elem(0x2AD7B1L, uint(500_000L)))) // half-millisecond ticks
+        val segmentData = ebml.size + 6L
+        val cues = elem(0x1C53BB6BL, cue(0, 1, 100), cue(20_001, 1, 5_000), cue(30_000, 2, 7_000), cue(40_000, 1, 9_000))
+
+        assertEquals(MkvChapters.Cue(0L, segmentData + 100), MkvChapters.findCue(head, cues, 0, 9_999L))
+        // 10000.5ms rounds up, and the subtitle entry at 15s is not a keyframe
+        assertEquals(MkvChapters.Cue(10_001L, segmentData + 5_000), MkvChapters.findCue(head, cues, 0, 19_999L))
+        assertEquals(MkvChapters.Cue(20_000L, segmentData + 9_000), MkvChapters.findCue(head, cues, 0, 999_999L))
+        assertEquals("cut off", null, MkvChapters.findCue(head, cues.copyOf(cues.size - 1), 0, 19_999L))
+    }
 }

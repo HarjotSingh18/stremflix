@@ -6448,6 +6448,7 @@
       let showAllSeasons = false;
       let showStreamsDrawer = false;
       let currentModalStreams = [];
+      let currentModalStreamsFor = ''; // the "season:episode" they belong to
       let currentModalLoadingStreams = false;
       let hoverTimer = null;
       let hoverHideTimer = null;
@@ -6605,24 +6606,45 @@
         return { s: 1, ep: 1 };
       }
 
+      // Stremio answers "HTTP 200" with an error inside, so an expired sign-in would otherwise look like an empty library
+      let cloudSignInWarned = false;
+      async function stremioLibrary(method, params) {
+        const res = await stremioFetch(`https://api.strem.io/api/${method}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ authKey: state.stremioAccount?.authKey, collection: 'libraryItem', ...params }),
+          timeout: 9000
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        if (data?.error) {
+          if (/session/i.test(data.error.message || '') && !cloudSignInWarned) {
+            cloudSignInWarned = true;
+            toast('Your Stremio sign-in has expired. Sign in again under Addons to keep your devices in sync.', true);
+          }
+          throw new Error(data.error.message || 'Stremio error');
+        }
+        return data?.result;
+      }
+
+      const CLOUD_ID = /^(tt\d+|tmdb:\d+|kitsu:\d+|mal:\d+)/i;
+      // When something was last watched. _mtime also moves when only My List changes
+      const cloudWatchedAt = doc => Date.parse(doc?.state?.lastWatched || '') || Date.parse(doc?._mtime || '') || 0;
+
       async function pullStremioLibrarySync(force = false, showFeedback = false) {
         const authKey = state.stremioAccount?.authKey;
         const profile = activeProfile;
-        if (!authKey || !profile || profile.kid) return false;
+        if (!authKey || !profile || profile.kid) {
+          if (showFeedback) toast(authKey ? 'Kids profiles do not sync' : 'Sign in to Stremio under Addons first', true);
+          return false;
+        }
         const now = Date.now();
         if (!force && (cloudPullInFlight || now - lastCloudLibraryPullAt < 45_000)) return false;
         cloudPullInFlight = true;
         lastCloudLibraryPullAt = now;
         try {
-          const res = await stremioFetch('https://api.strem.io/api/datastoreGet', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ authKey, collection: 'libraryItem', ids: [], all: true }),
-            timeout: 9000
-          });
-          if (!res.ok) return false;
-          const data = await res.json();
-          const allDocs = Array.isArray(data?.result) ? data.result : [];
+          const result = await stremioLibrary('datastoreGet', { ids: [], all: true });
+          const allDocs = Array.isArray(result) ? result : [];
           if (!allDocs.length) return false;
           // Only inspect the 60 most recently updated items so cloud sync finishes in <3ms with zero UI hitch
           const docs = allDocs
@@ -6632,17 +6654,16 @@
           profile.listRemovedAt = profile.listRemovedAt || {};
           profile.progRemovedAt = profile.progRemovedAt || {};
           let changed = 0;
+          const watched = new Set();
 
           for (const doc of docs) {
             const id = String(doc?._id || '').trim();
-            if (!id || !/^(tt\d+|tmdb:\d+|kitsu:\d+|mal:\d+)/i.test(id)) continue;
+            if (!CLOUD_ID.test(id)) continue;
             const type = doc.type === 'series' ? 'series' : (doc.type === 'movie' ? 'movie' : null);
             if (!type) continue;
 
-            const mtime = Math.max(
-              Date.parse(doc._mtime || '') || 0,
-              Date.parse(doc.state?.lastWatched || '') || 0
-            );
+            const mtime = Date.parse(doc._mtime || '') || 0;
+            const watchedAt = cloudWatchedAt(doc);
             const st = doc.state || {};
             const poster = doc.poster || (id.startsWith('tt') ? `https://images.metahub.space/poster/medium/${id}/img` : '');
             const background = id.startsWith('tt') ? `https://images.metahub.space/background/medium/${id}/img` : poster;
@@ -6663,7 +6684,7 @@
                 upsertTasteItem(compact, profile);
                 changed++;
               }
-            } else if (doc.removed === true && profile.list[id] && mtime > (profile.list[id]._addedAt || 0) + 5000) {
+            } else if (doc.removed === true && !doc.temp && profile.list[id] && mtime > (profile.list[id]._addedAt || 0) + 5000) {
               delete profile.list[id];
               changed++;
             }
@@ -6676,16 +6697,21 @@
             const localProg = profile.prog[id];
             const localAt = Math.max(localProg?.updatedAt || 0, profile.progRemovedAt[id] || 0);
 
-            if (mtime > localAt + 1500) {
+            if (watchedAt > localAt + 1500) {
+              const before = changed;
               if (durSec > 30 && posSec > 10) {
                 profile.seen[id] = profile.seen[id] || {};
                 profile.seen[id][`${s}-${ep}`] = { t: posSec, dur: durSec };
                 if (posSec / durSec >= 0.92) {
                   delete profile.prog[id];
                 } else {
-                  profile.prog[id] = { item: compact, s, ep, t: posSec, dur: durSec, updatedAt: mtime };
+                  profile.prog[id] = { item: compact, s, ep, t: posSec, dur: durSec, updatedAt: watchedAt };
                 }
-                recordWatchEngagement(profile, compact, s, ep, posSec, durSec, Math.min(posSec, 1800), mtime);
+                recordWatchEngagement(profile, compact, s, ep, posSec, durSec, Math.min(posSec, 1800), watchedAt);
+                changed++;
+              } else if (localProg && !st.video_id && !st.timeOffset && durSec > 0) {
+                delete profile.prog[id]; // removed from Continue Watching on another device
+                profile.progRemovedAt[id] = watchedAt;
                 changed++;
               } else if (flaggedWatched && type === 'movie') {
                 profile.seen[id] = profile.seen[id] || {};
@@ -6693,22 +6719,32 @@
                 delete profile.prog[id];
                 upsertTasteItem(compact, profile);
                 changed++;
-              } else if (type === 'series' && st.video_id && posSec >= 0 && mtime > (Date.now() - 30 * 86400000) && !doc.temp) {
+              } else if (type === 'series' && st.video_id && watchedAt > (Date.now() - 30 * 86400000) && (!doc.temp || st.timeOffset > 0)) {
                 // External players (Outplayer / IINA) mark started episode with posSec=0 -> still sync Continue Watching!
-                profile.prog[id] = { item: compact, s, ep, t: posSec, dur: durSec || 2700, updatedAt: mtime };
+                const same = localProg && localProg.s === s && localProg.ep === ep ? localProg : null;
+                profile.prog[id] = { item: compact, s, ep, t: same?.t || posSec, dur: same?.dur || durSec || 2700, updatedAt: watchedAt };
                 upsertTasteItem(compact, profile);
                 changed++;
               }
+              if (changed > before) watched.add(id);
             }
           }
 
+          // Anything watched here that never reached the cloud (no Wi-Fi, or the app was closed too soon) goes up now
+          const cloudAt = new Map(allDocs.map(d => [d?._id, cloudWatchedAt(d)]));
+          Object.entries(profile.prog)
+            .filter(([id, g]) => g.item && g.t > 10 && g.updatedAt > Date.now() - 30 * 86400000 && g.updatedAt > (cloudAt.get(id) || 0) + 1500)
+            .slice(0, 20)
+            .forEach(([, g]) => pushStremioLibraryItem(profile, g.item, { season: g.s, episode: g.ep, posSec: g.t, durSec: g.dur, at: g.updatedAt }));
+
           if (changed > 0) {
             save();
+            homeNeedsRefresh = true;
+            if (activeProfile === profile) showSyncedProgress(watched);
             // Never destroy/rebuild the Home DOM mid-browse on a background sync (causes D-pad hitch); only refresh on manual sync!
             if (showFeedback && activeProfile === profile && (activeTab === 'home' || activeTab === 'list') && $('#modal-backdrop').classList.contains('hide')) {
+              homeNeedsRefresh = false;
               renderView();
-            } else {
-              homeNeedsRefresh = true;
             }
           }
           if (showFeedback) {
@@ -6716,59 +6752,85 @@
           }
           return true;
         } catch {
-          if (showFeedback) toast('Could not reach Stremio Cloud right now', true);
+          if (showFeedback && !cloudSignInWarned) toast('Could not reach Stremio Cloud right now', true);
           return false;
         } finally {
           cloudPullInFlight = false;
         }
       }
 
-      function pushStremioLibraryItem(profile, item, opts = {}) {
-        const authKey = state.stremioAccount?.authKey;
-        if (!authKey || !profile || profile.kid || !item || !item.id) return;
-        const id = String(item.id);
-        if (!/^(tt\d+|tmdb:\d+|kitsu:\d+|mal:\d+)/i.test(id)) return;
+      // Progress that arrived while the page was open: updates the Continue Watching row, and the title page if it is for one of these
+      function showSyncedProgress(ids) {
+        const sec = [...document.querySelectorAll('.shelf')].find(x => x.__isContinue);
+        if (sec && !(IS_NATIVE_FIRESTICK && sec.contains(document.activeElement))) {
+          sec.__ids = []; // same titles, new progress: draw them again
+          populateShelfSlot(sec, continueItems(), { continueRow: true });
+        }
+        if (!IS_NATIVE_FIRESTICK && openModalItem && ids.has(openModalItem.id) && !detailActivePanel && !launchPending) {
+          renderDetailModal();
+          loadModalStreams(openModalFullMeta || openModalItem);
+        }
+      }
 
-        const nowIso = new Date().toISOString();
-        const type = item.type === 'series' ? 'series' : 'movie';
-        const inList = Boolean(profile.list?.[id]);
-        const prog = profile.prog?.[id];
-        const s = opts.season || prog?.s || 1;
-        const ep = opts.episode || prog?.ep || 1;
-        const posSec = opts.posSec != null ? opts.posSec : (prog?.t || 0);
-        const durSec = opts.durSec != null ? opts.durSec : (prog?.dur || (type === 'movie' ? 5400 : 2700));
-        const completed = Boolean(opts.completed || (durSec > 30 && posSec / durSec >= 0.92));
-        const videoId = type === 'series' ? `${id}:${s}:${ep}` : id;
+      const continueItems = () => Object.values(activeProfile.prog || {})
+        .filter(p => p.item)
+        .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
+        .map(p => p.item);
 
-        const doc = {
-          _id: id,
-          name: item.name || id,
-          type,
-          poster: item.poster || (id.startsWith('tt') ? `https://images.metahub.space/poster/medium/${id}/img` : ''),
-          posterShape: 'poster',
-          removed: !inList,
-          temp: !inList && !completed && posSec <= 0 && !opts.started,
-          _ctime: nowIso,
-          _mtime: nowIso,
-          state: {
-            lastWatched: nowIso,
-            timeWatched: Math.round(posSec * 1000),
-            timeOffset: opts.clearedProgress ? 0 : Math.round(posSec * 1000),
-            overallTimeWatched: Math.round(posSec * 1000),
-            timesWatched: completed ? 1 : 0,
-            flaggedWatched: completed ? 1 : 0,
-            duration: Math.round(durSec * 1000),
-            video_id: opts.clearedProgress ? null : videoId,
-            noNotif: false
-          }
+      // One at a time: each starts from what is in the cloud, so two at once would undo each other
+      let cloudPushes = Promise.resolve();
+      function pushStremioLibraryItem(profile, item, change) {
+        if (!state.stremioAccount?.authKey || !profile || profile.kid || !CLOUD_ID.test(item?.id || '')) return;
+        const at = change.at || Date.now();
+        const inList = change.inList ?? (profile.list?.[item.id] ? true : undefined);
+        const send = async () => {
+          const found = await stremioLibrary('datastoreGet', { ids: [item.id], all: false });
+          const old = Array.isArray(found) ? found.find(d => d?._id === item.id) : null;
+          const doc = mergeLibraryDoc(old, item, { ...change, at, inList });
+          if (doc) await stremioLibrary('datastorePut', { changes: [doc] });
         };
+        // Progress that still fails is picked up by the next pull
+        cloudPushes = cloudPushes.then(send).catch(() => new Promise(r => setTimeout(r, 3000)).then(send)).catch(() => { });
+      }
 
-        stremioFetch('https://api.strem.io/api/datastorePut', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ authKey, collection: 'libraryItem', changes: [doc] }),
-          timeout: 8000
-        }).catch(() => { });
+      // The cloud's copy with only this change applied: Stremio's own fields (watched episodes, saved or not) stay as they are.
+      // Null when another device has watched it more recently
+      function mergeLibraryDoc(old, item, { at, inList, season, episode, posSec, durSec, completed, started, clearedProgress }) {
+        const id = item.id;
+        const type = item.type === 'series' ? 'series' : 'movie';
+        const iso = new Date(at).toISOString();
+        const doc = {
+          name: item.name || id,
+          poster: item.poster || (id.startsWith('tt') ? `https://images.metahub.space/poster/medium/${id}/img` : ''),
+          posterShape: 'poster', removed: true, temp: true, _ctime: iso,
+          ...old,
+          _id: id, type, _mtime: new Date().toISOString(),
+          state: { lastWatched: iso, timeWatched: 0, timeOffset: 0, overallTimeWatched: 0, timesWatched: 0, flaggedWatched: 0, duration: 0, video_id: null, noNotif: false, ...old?.state }
+        };
+        const st = doc.state;
+        const watching = posSec != null || clearedProgress;
+        if (watching && old && cloudWatchedAt(old) > at + 1500) return null;
+        if (inList != null && (!watching || !old)) { doc.removed = !inList; doc.temp = false; }
+        if (!watching) return doc;
+
+        st.lastWatched = iso;
+        if (clearedProgress) {
+          st.timeOffset = 0;
+          st.video_id = null;
+          st.duration = st.duration || 1000; // tells it apart from a title that was never started
+          return doc;
+        }
+        if (doc.removed) doc.temp = true; // Stremio's own Continue Watching leaves it out otherwise
+        const videoId = type === 'series' ? `${id}:${season || 1}:${episode || 1}` : id;
+        const sameVideo = st.video_id === videoId;
+        st.video_id = videoId;
+        // Opening it in another player says nothing about the position: keep the one another device saved
+        if (started && !posSec && sameVideo && st.timeOffset > 1) return doc;
+        st.timeOffset = st.timeWatched = Math.max(1, Math.round(posSec * 1000));
+        if (!(started && sameVideo && st.duration)) st.duration = Math.round((durSec || 0) * 1000);
+        st.flaggedWatched = completed ? 1 : 0;
+        if (completed) st.timesWatched = Math.max(1, st.timesWatched);
+        return doc;
       }
 
       async function addCustomAddon(rawUrl) {
@@ -8027,7 +8089,8 @@
         const prefKey = `${activeProfile?.quality || '4K'}_${activeProfile?.animePref || 'dub_then_sub'}_${langOv ? `${langOv.mode}:${langOv.iso}` : 'std'}`;
         const key = `${item.type}:${targetId}:${prefKey}`;
         const cached = cacheStreams.get(key);
-        if (cached && Date.now() - cached.at < 5 * 60 * 1000) return cached.streams;
+        // A stream the debrid service already has stays playable. For anything else, look again sooner
+        if (cached && Date.now() - cached.at < (cached.streams[0]?.isReady ? 30 : 5) * 60 * 1000) return cached.streams;
 
         const streamAddons = state.addons.filter(a => a.enabled && addonHasResource(a.manifest, 'stream', item.type));
         if (!streamAddons.length) return [];
@@ -8037,7 +8100,7 @@
           const absEp = computeAbsoluteEpisode(item, season, episode);
           const collected = [];
           let resolved = false;
-          let graceTimer = null;
+          let graceTimer = null, graceEnds = Infinity;
           let pending = streamAddons.length;
 
           const finishEarly = () => {
@@ -8068,13 +8131,16 @@
                   collected.push(...parsedList);
                   // Fast-First Stream Race: when Torrentio returns >= 2 ready cached 1080p+ streams, launch IMMEDIATELY (0ms grace!)
                   // since Torrentio already has top priority; for non-Torrentio hits give Torrentio 250ms to arrive first.
-                  if (!resolved && !graceTimer) {
-                    const goodReady = parsedList.filter(s => s.isDirectUrl && s.isReady && !s.isWrongEpisode && !s.isWrongYear && s.resRank >= 1080);
+                  // With a single ready stream give the others 1s, not the full timeout of the slowest addon.
+                  if (!resolved) {
+                    const goodReady = collected.filter(s => s.isDirectUrl && s.isReady && !s.isWrongEpisode && !s.isWrongYear && s.resRank >= 1080);
                     const torReady = goodReady.filter(s => s.isTorrentio);
-                    if (torReady.length >= 2) {
-                      finishEarly();
-                    } else if (torReady.length >= 1 || goodReady.length >= 2) {
-                      graceTimer = setTimeout(finishEarly, 250);
+                    const grace = torReady.length >= 2 ? 0 : (torReady.length || goodReady.length >= 2) ? 250 : goodReady.length ? 1000 : Infinity;
+                    if (grace === 0) finishEarly();
+                    else if (Date.now() + grace < graceEnds) {
+                      graceEnds = Date.now() + grace;
+                      clearTimeout(graceTimer);
+                      graceTimer = setTimeout(finishEarly, grace);
                     }
                   }
                 }
@@ -9030,6 +9096,8 @@
       window.addEventListener('focus', () => {
         if (activeProfile) pullStremioLibrarySync(false);
       });
+      // A Mac or iPad is often left open while something plays on the TV
+      if (!IS_NATIVE_FIRESTICK) setInterval(() => { if (!document.hidden && activeProfile) pullStremioLibrarySync(false); }, 60_000);
 
       function leaveProfile() {
         saveNow();
@@ -9576,10 +9644,7 @@
 
         // Per-profile Continue Watching
         if (!isNew) {
-          const cont = Object.values(activeProfile.prog)
-            .filter(p => p.item)
-            .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-            .map(p => p.item);
+          const cont = continueItems();
           if (cont.length) renderShelf(view, `Continue Watching for ${activeProfile.name}`, cont, { continueRow: true });
         }
 
@@ -10382,6 +10447,7 @@
       function renderShelf(parent, title, items, opts = {}) {
         if (!items.length) return;
         const sec = createLoadingShelf(parent, title, opts.continueRow ? `Synced for ${activeProfile.name}` : '');
+        sec.__isContinue = opts.continueRow && (activeTab === 'home' || activeTab === 'list'); // other tabs show part of it
         populateShelfSlot(sec, items, opts);
       }
 
@@ -10416,7 +10482,7 @@
         delete activeProfile.prog[item.id];
         activeProfile.progRemovedAt = activeProfile.progRemovedAt || {};
         activeProfile.progRemovedAt[item.id] = Date.now();
-        pushStremioLibraryItem(activeProfile, item, { clearedProgress: true, posSec: 0 });
+        pushStremioLibraryItem(activeProfile, item, { clearedProgress: true });
         homeNeedsRefresh = true;
         save();
         toast(`Removed "${item.name}" from Continue Watching`);
@@ -10581,7 +10647,7 @@
       </div>` : '');
         }
 
-        btn.onclick = () => opts.continueRow ? smartLaunch(item) : openDetailModal(item);
+        btn.onclick = () => openDetailModal(item);
         if (opts.continueRow) { // pre-fetch metadata + stream list only (never flood TorBox CDN while browsing!)
           let resting;
           btn.addEventListener('focus', () => { clearTimeout(resting); resting = setTimeout(() => prewarm(item, false), 500); });
@@ -11264,10 +11330,7 @@
           renderShelf(view, 'New Episodes Out Now', newEps.map(n => n.item), {});
         }
 
-        const cont = Object.values(activeProfile.prog || {})
-          .filter(p => p.item)
-          .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
-          .map(p => p.item);
+        const cont = continueItems();
         if (cont.length) renderShelf(view, 'Continue Watching', cont, { continueRow: true });
 
         const listItems = Object.values(activeProfile.list || {});
@@ -11943,6 +12006,34 @@
         setTimeout(() => ($('#dm-right-panel .stream-opt') || $('#dm-back-eps'))?.focus({ preventScroll: true }), 20);
       }
 
+      // The season and episode the title page's Play button starts
+      function modalTarget(meta) {
+        if (meta.type !== 'series') return [null, null];
+        const g = activeProfile.prog[meta.id];
+        return [g?.s || openModalSeason, g?.ep || getSeasonsMap(meta).get(openModalSeason)?.[0]?.episode || 1];
+      }
+
+      // Looks up the streams for that episode. It changes when the player moves on to the next one, or another season is chosen
+      async function loadModalStreams(meta) {
+        const openId = openModalItem?.id;
+        const [se, ep] = modalTarget(meta);
+        const target = `${se}:${ep}`;
+        if (currentModalStreamsFor !== target) {
+          currentModalStreamsFor = target;
+          currentModalStreams = [];
+          currentModalLoadingStreams = true;
+        }
+        const st = await fetchStreams(meta, se, ep);
+        if (openModalItem?.id !== openId || currentModalStreamsFor !== target) return;
+        currentModalStreams = st;
+        currentModalLoadingStreams = false;
+        patchModalStreamBadges();
+        prepareLink(st, activeProfile.prog[meta.id]?.t);
+      }
+
+      // The stream already picked for this episode. Null makes playItem look one up
+      const modalStreamFor = (se, ep) => (currentModalStreamsFor === `${se}:${ep}` && currentModalStreams[0]) || null;
+
       async function openDetailModal(item, opts = {}) {
         hideHoverCard();
         if (!openModalItem && document.activeElement && document.activeElement !== document.body) {
@@ -11956,6 +12047,7 @@
         detailActivePanel = '';
         detailStreamTarget = null;
         currentModalStreams = [];
+        currentModalStreamsFor = '';
         currentModalLoadingStreams = true;
         openModalRelated = [];
         openModalLoadingRelated = true;
@@ -11970,6 +12062,10 @@
         const earlySe = item.type === 'series' ? (earlyProg?.s || 1) : null;
         const earlyEp = item.type === 'series' ? (earlyProg?.ep || 1) : null;
         const earlyStreamsPromise = fetchStreams(item, earlySe, earlyEp);
+        // Without progress, a series may turn out to start at another season or episode: wait for its details
+        if (item.type !== 'series' || earlyProg) {
+          earlyStreamsPromise.then(st => { if (openModalItem?.id === item.id) prepareLink(st, earlyProg?.t); });
+        }
 
         // Load full metadata, streams, trailer, collection, and related in parallel WITHOUT wiping DOM/focus!
         const full = await fetchFullMeta(item);
@@ -11982,18 +12078,7 @@
         }
         patchDetailFullMeta(full, seasons);
 
-        const g = activeProfile.prog[full.id];
-        const ep = full.type === 'series' ? (g?.ep || (seasons.get(openModalSeason)?.[0]?.episode || 1)) : null;
-        const se = full.type === 'series' ? (g?.s || openModalSeason) : null;
-
-        const streamsPromise = (se === earlySe && ep === earlyEp) ? earlyStreamsPromise : fetchStreams(full, se, ep);
-        streamsPromise.then(st => {
-          if (openModalItem?.id !== item.id) return;
-          currentModalStreams = st;
-          currentModalLoadingStreams = false;
-          patchModalStreamBadges();
-          prepareLink(st);
-        });
+        loadModalStreams(full);
 
         fetchOfficialTrailer(full).then(ytId => {
           if (openModalItem?.id !== item.id) return;
@@ -12156,6 +12241,7 @@
 
       function openDetailRightPanel(mode, focusInside = true) {
         detailActivePanel = detailActivePanel === mode ? '' : mode;
+        if (detailActivePanel === 'streams' && !detailStreamTarget && openModalFullMeta) loadModalStreams(openModalFullMeta);
         renderDetailRightPanel();
         if (detailActivePanel && focusInside) {
           setTimeout(() => {
@@ -12684,11 +12770,8 @@
         $('#dm-apple-close').onclick = () => closeModal(true);
         $('#dm-play').onclick = () => {
           const meta = openModalFullMeta || item;
-          const sm = getSeasonsMap(meta);
-          const gg = activeProfile.prog[meta.id];
-          const se = meta.type === 'series' ? (gg?.s || openModalSeason) : null;
-          const ep = meta.type === 'series' ? (gg?.ep || (sm.get(openModalSeason)?.[0]?.episode || 1)) : null;
-          playItem(meta, se, ep, gg?.t || 0, currentModalStreams[0] || null);
+          const [se, ep] = modalTarget(meta);
+          playItem(meta, se, ep, activeProfile.prog[meta.id]?.t || 0, modalStreamFor(se, ep));
         };
         $('#dm-list').onclick = () => {
           toggleMyList(item);
@@ -12712,6 +12795,7 @@
         $('#nfm-sources-btn').onclick = () => {
           detailActivePanel = detailActivePanel === 'streams' ? '' : 'streams';
           detailStreamTarget = null;
+          if (detailActivePanel) loadModalStreams(openModalFullMeta || item);
           renderAppleModalSources();
         };
         if (openModalTrailerId) patchModalTrailerBtn();
@@ -12872,11 +12956,8 @@
 
         $('#dm-play').onclick = () => {
           const meta = openModalFullMeta || item;
-          const sm = getSeasonsMap(meta);
-          const gg = activeProfile.prog[meta.id];
-          const se = meta.type === 'series' ? (gg?.s || openModalSeason) : null;
-          const ep = meta.type === 'series' ? (gg?.ep || (sm.get(openModalSeason)?.[0]?.episode || 1)) : null;
-          playItem(meta, se, ep, gg?.t || 0, currentModalStreams[0] || null);
+          const [se, ep] = modalTarget(meta);
+          playItem(meta, se, ep, activeProfile.prog[meta.id]?.t || 0, modalStreamFor(se, ep));
         };
 
         if ($('#dm-play-start')) $('#dm-play-start').onclick = () => {
@@ -12884,7 +12965,7 @@
           const sm = getSeasonsMap(meta);
           const se = meta.type === 'series' ? ([...sm.keys()][0] || 1) : null;
           const ep = meta.type === 'series' ? (sm.get(se)?.[0]?.episode || 1) : null;
-          playItem(meta, se, ep, 0, currentModalStreams[0] || null);
+          playItem(meta, se, ep, 0, modalStreamFor(se, ep));
         };
 
         if ($('#dm-episodes-btn')) $('#dm-episodes-btn').onclick = () => openDetailRightPanel('episodes', true);
@@ -13121,13 +13202,13 @@
           delete activeProfile.list[item.id];
           activeProfile.listRemovedAt[item.id] = Date.now();
           recordTasteSignal(item, -2, 'unlisted');
-          pushStremioLibraryItem(activeProfile, item, {});
+          pushStremioLibraryItem(activeProfile, item, { inList: false });
           toast(`Removed "${item.name}" from My List`);
         } else {
           activeProfile.list[item.id] = { id: item.id, rawId: item.rawId, type: item.type, name: item.name, year: item.year, background: item.background, poster: item.poster, logo: item.logo, imdbRating: item.imdbRating, genres: item.genres, cast: (item.cast || []).slice(0, 6), director: item.director, _addedAt: Date.now() };
           delete activeProfile.listRemovedAt[item.id];
           recordTasteSignal(item, 2, 'listed');
-          pushStremioLibraryItem(activeProfile, item, {});
+          pushStremioLibraryItem(activeProfile, item, { inList: true });
           toast(`Added "${item.name}" to My List`);
         }
         homeNeedsRefresh = true;
@@ -13198,7 +13279,7 @@
         // Kick off stream resolution + redirect warmup in parallel with full metadata!
         const earlySe = item.type === 'series' ? (g?.s || 1) : null;
         const earlyEp = item.type === 'series' ? (g?.ep || 1) : null;
-        fetchStreams(item, earlySe, earlyEp).then(prepareLink).catch(() => { });
+        fetchStreams(item, earlySe, earlyEp).then(st => prepareLink(st, g?.t)).catch(() => { });
         const full = await fetchFullMeta(item);
         if (id !== launchId) return;
         const [se, ep] = nextUp(full, g);
@@ -13226,16 +13307,18 @@
           ]);
           const [se, ep] = nextUp(full, g);
           const streams = (se === earlySe && ep === earlyEp) ? earlyStreams : await fetchStreams(full, se, ep);
-          if (link) prepareLink(streams);
+          if (link) prepareLink(streams, g?.t);
         } catch { } // Play looks again and reports any problem
       }
 
       // Asks the debrid service for the video's address ahead of time. Only for the stream Play would use,
       // and only if the service already has the file: asking for any other would start a download
-      function prepareLink(streams) {
+      const canPrepare = s => Boolean(s?.isReady && !s.behaviorHints?.proxyHeaders);
+      function prepareLink(streams, startSec = 0) {
         const best = streams.find(s => s.isDirectUrl);
-        if (!best?.isReady || best.behaviorHints?.proxyHeaders || activeProfile?.useExternalPlayer) return;
-        if (IS_NATIVE_FIRESTICK) window.FirestickBridge.prepareLink?.(best.url);
+        if (!canPrepare(best)) return;
+        if (IS_APPLE_APP) window.StremFlixApple.prepareLink?.(best.url);
+        else if (IS_NATIVE_FIRESTICK && !activeProfile?.useExternalPlayer) window.FirestickBridge.prepareLink?.(best.url, startSec > 3 ? Math.floor(startSec) : 0);
       }
 
       let activeWebPlay = null;
@@ -13384,7 +13467,7 @@
           launchPending = false;
           const chosenPlayer = activeProfile.applePlayer || (APPLE_PLATFORM === 'macos' ? 'iina' : 'outplayer');
           // Record into Continue Watching and push to Stremio Cloud so Firestick / iPad / iPhone stay synced!
-          activeProfile.prog[item.id] = { item: compactItem(item), s: se || 1, ep: ep || 1, t: startSec || 0, dur: activeProfile.prog[item.id]?.dur || 3600, updatedAt: Date.now() };
+          activeProfile.prog[item.id] = { item: compactItem(item), s: se || 1, ep: ep || 1, t: startSec || 0, dur: activeProfile.prog[item.id]?.dur || runtimeSec(item.runtime) || 3600, updatedAt: Date.now() };
           homeNeedsRefresh = true;
           save();
           pushStremioLibraryItem(activeProfile, item, { season: se || 1, episode: ep || 1, posSec: startSec || 0, durSec: activeProfile.prog[item.id].dur, started: true });
@@ -13492,7 +13575,6 @@
           const rawPlayable = nextStreams.filter(s => s.isDirectUrl);
           if (!rawPlayable.length) return;
           const playable = pickBestStreamOrderForNextEpisode(rawPlayable, item.id);
-          prepareLink(playable);
           const best = playable[0];
           const seasons = getSeasonsMap(item);
           const curList = seasons.get(nxt.s) || [];
@@ -13510,6 +13592,7 @@
             ...playerHeader(item, nxt.s, nxt.ep),
             streamLabel: best.cleanLabel,
             url: best.url,
+            linkReady: canPrepare(best), // the player fetches its start once the current episode has buffered
             preferAudioLang: best.preferAudioLang || 'en',
             forceSubs: Boolean(best.forceSubs),
             backupStreams: playable.slice(0, MAX_PLAYER_STREAMS).map(s => ({ url: s.url, label: s.cleanLabel, preferAudioLang: s.preferAudioLang || 'en', forceSubs: Boolean(s.forceSubs) })),
@@ -13553,13 +13636,14 @@
           profile.prog[item.id] = { item: compactItem(item), s: season || 1, ep: episode || 1, t: posSec, dur: durSec, updatedAt: at };
         }
         recordWatchEngagement(profile, item, season, episode, posSec, durSec, deltaSec, at);
-        pushStremioLibraryItem(profile, item, { season: season || 1, episode: episode || 1, posSec, durSec, completed: posSec / durSec >= 0.92 });
+        pushStremioLibraryItem(profile, item, { season: season || 1, episode: episode || 1, posSec, durSec, completed: posSec / durSec >= 0.92, at });
         return true;
       }
 
       // The player also saves its position natively. Anything still there on boot or resume never reached this page
       // (low-memory kill, or Home pressed mid-video)
-      function recoverPendingProgress() {
+      // keep: the player is still open and may need it again
+      function recoverPendingProgress(keep = false) {
         if (!IS_NATIVE_FIRESTICK || typeof window.FirestickBridge.getPendingProgress !== 'function') return;
         try {
           const p = JSON.parse(window.FirestickBridge.getPendingProgress() || 'null');
@@ -13571,9 +13655,26 @@
             saveNow();
           }
         } catch { }
-        window.FirestickBridge.clearPendingProgress();
+        if (!keep) window.FirestickBridge.clearPendingProgress();
       }
       window.__recoverPendingProgress = recoverPendingProgress;
+
+      const runtimeSec = text => {
+        const h = /(\d+)\s*h/i.exec(text), m = /(\d+)\s*m/i.exec(text);
+        return ((h ? h[1] * 60 : 0) + (m ? Number(m[1]) : 0)) * 60;
+      };
+      // Where the Apple app's players stopped. IINA does not say how long the video is
+      window.__onExternalProgress = (id, season, episode, posSec, durSec, at) => {
+        const g = activeProfile?.prog[id];
+        const item = window.__lastPlayedItem?.id === id ? window.__lastPlayedItem : g?.item;
+        if (!item) return;
+        const known = durSec || (g?.dur !== 3600 && g?.dur) || runtimeSec(item.runtime);
+        // A guess must never count as watched to the end
+        if (!recordProgress(activeProfile, item, season, episode, posSec, known || Math.max(3600, posSec / 0.9), at)) return;
+        homeNeedsRefresh = true;
+        saveNow();
+        showSyncedProgress(new Set([id]));
+      };
 
       // Native Firestick ExoPlayer calls this when playback pauses/stops or advances
       window.__onNativePlaybackUpdate = (id, type, season, episode, posSec, durSec, requestNext) => {
@@ -13594,6 +13695,7 @@
           // Always return to this title's Detail Page (with updated Resume progress!) instead of Home
           if (openModalItem && openModalItem.id === item.id) {
             renderDetailModal();
+            loadModalStreams(openModalFullMeta || item);
             setTimeout(() => $('#dm-play')?.focus({ preventScroll: true }), 30);
           } else {
             openDetailModal(item);

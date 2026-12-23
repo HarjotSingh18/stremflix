@@ -4,6 +4,7 @@ import SwiftUI
 struct BuiltInPlayerSheet: View {
     let request: StreamLaunchRequest
     let onDismiss: () -> Void
+    let onStop: (_ position: Double, _ duration: Double) -> Void
     @State private var player: AVPlayer?
 
     var body: some View {
@@ -47,7 +48,7 @@ struct BuiltInPlayerSheet: View {
             .padding(.leading, 18)
         }
         .task {
-            let resolved = await ExternalPlayerLauncher.resolveFinalURL(request.url)
+            let resolved = await ExternalPlayerLauncher.finalURL(for: request.url)
             let avPlayer = AVPlayer(url: resolved)
             if request.startSec > 3 {
                 let target = CMTime(seconds: Double(request.startSec), preferredTimescale: 1)
@@ -58,6 +59,9 @@ struct BuiltInPlayerSheet: View {
         }
         .onDisappear {
             player?.pause()
+            if let player, let item = player.currentItem {
+                onStop(player.currentTime().seconds, item.duration.seconds)
+            }
             player = nil
         }
     }

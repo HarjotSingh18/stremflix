@@ -15,6 +15,8 @@ struct ContentView: View {
         .fullScreenCover(item: $bridge.activeBuiltInStream) { req in
             BuiltInPlayerSheet(request: req) {
                 bridge.activeBuiltInStream = nil
+            } onStop: { position, duration in
+                bridge.reportPosition(req, position: position, duration: duration)
             }
         }
         .sheet(item: $bridge.activeTrailer) { req in
@@ -24,9 +26,14 @@ struct ContentView: View {
             .presentationDetents([.large])
         }
         #elseif os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            bridge.readIINAPosition()
+        }
         .sheet(item: $bridge.activeBuiltInStream) { req in
             BuiltInPlayerSheet(request: req) {
                 bridge.activeBuiltInStream = nil
+            } onStop: { position, duration in
+                bridge.reportPosition(req, position: position, duration: duration)
             }
             .frame(minWidth: 960, minHeight: 540)
         }

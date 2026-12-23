@@ -73,6 +73,7 @@ import java.lang.ref.WeakReference
 import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.math.abs
 
 @OptIn(UnstableApi::class)
@@ -209,6 +210,8 @@ class PlayerActivity : AppCompatActivity() {
     private var lastBytesAt = 0L
     private var hasPlayedCurrentStream = false
     private var loadCandidateStartedAt = 0L
+    private var loadSeq = 0 // goes up with every load, so a late answer for an earlier one is ignored
+    private var warmedNextPayload: String? = null
     @Volatile
     private var perfRangeCount = 0
     @Volatile
@@ -228,7 +231,6 @@ class PlayerActivity : AppCompatActivity() {
     private var dynamicsProcessing: DynamicsProcessing? = null
     private var loudnessEnhancer: LoudnessEnhancer? = null
     private val ioExecutor = Executors.newSingleThreadExecutor()
-    private val backupExecutor = Executors.newFixedThreadPool(2)
     private val okClient: OkHttpClient by lazy { AppHttp.media() }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -292,8 +294,17 @@ class PlayerActivity : AppCompatActivity() {
             .firstOrNull { it !in deadStreams } ?: return
         val nextUrl = backupStreams[nextIdx].url
         if (nextUrl.isNotBlank()) {
-            StreamLinks.prepare(nextUrl, okClient, backupExecutor)
+            StreamLinks.prepare(nextUrl, okClient)
         }
+    }
+
+    /** Fetches the start of the next episode. Only once this one's buffer is full, so the two never compete. */
+    private fun warmNextEpisode() {
+        val payload = prefetchedNextPayload ?: return
+        if (payload == warmedNextPayload) return
+        warmedNextPayload = payload
+        val next = try { JSONObject(payload) } catch (_: Exception) { return }
+        if (next.optBoolean("linkReady")) StreamLinks.preparePassive(next.optString("url"), okClient)
     }
 
     private val tickRunnable = object : Runnable {
@@ -307,6 +318,7 @@ class PlayerActivity : AppCompatActivity() {
                 updateNextEpPrompt(pos, dur, p.playbackState)
             }
             checkSleepTimer()
+            if (p.isPlaying && !p.isLoading) warmNextEpisode()
 
             // Byte-flow-aware stall watchdog: never kills a stream while paused, scrubbing, or actively downloading bytes
             val now = System.currentTimeMillis()
@@ -680,6 +692,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun loadEpisodePayload(payload: JSONObject, startSec: Long) {
+        if (saveProgress()) MainActivity.syncSavedProgress() // the episode being left
         itemId = payload.optString("id", "")
         itemType = payload.optString("type", "movie")
         season = payload.optInt("season", 0)
@@ -810,19 +823,38 @@ class PlayerActivity : AppCompatActivity() {
         trackSelector.setParameters(paramsBuilder)
 
         // Always ensure FastStart (512KB head + 2.5MB Cues on 1 warm socket) runs for EVERY candidate, including fast failovers!
-        if (!isReconnect) {
-            StreamLinks.prepare(cand.url, okClient, backupExecutor)
-        }
+        if (!isReconnect) StreamLinks.prepare(cand.url, okClient)
 
         // Never attach raw remote HTTP subtitle URLs directly to MergingMediaSource (slow/failing subtitle hosts stall the whole video).
         // Only attach verified local file:// subtitles when explicitly passed (embedded MKV/MP4 subs always work natively with zero network overhead).
         val mediaBuilder = MediaItem.Builder().setUri(Uri.parse(cand.url))
         if (!overrideSubs.isNullOrEmpty()) mediaBuilder.setSubtitleConfigurations(overrideSubs)
-        exo.setMediaItem(mediaBuilder.build())
-        if (seekMs > 0L) exo.seekTo(seekMs)
-        exo.setPlaybackSpeed(speedOptions[speedIdx])
-        exo.prepare()
-        exo.playWhenReady = true
+        val load = ++loadSeq
+        val begin = { startMs: Long ->
+            exo.setMediaItem(mediaBuilder.build())
+            if (startMs > 0L) exo.seekTo(startMs)
+            exo.setPlaybackSpeed(speedOptions[speedIdx])
+            exo.prepare()
+            exo.playWhenReady = true
+        }
+        // Resume from the keyframe just before. From the exact second, everything since that keyframe (up to ~10s of
+        // video) has to be downloaded and decoded before the first picture
+        val startMs = if (isReconnect || seekMs <= 0L) seekMs else StreamLinks.keyframeBefore(cand.url, seekMs, waitMs = 0L)
+        if (startMs != null) begin(startMs)
+        else {
+            // The seek index is still on its way. The player could not start without it either
+            exo.stop()
+            exo.setMediaItem(mediaBuilder.build())
+            exo.seekTo(seekMs) // so leaving now still knows the position
+            setLoading(true)
+            thread {
+                val found = StreamLinks.keyframeBefore(cand.url, seekMs, waitMs = 4_500L) // as long as the startup watchdog
+                runOnUiThread {
+                    if (load != loadSeq || isFinishing || isDestroyed) return@runOnUiThread
+                    if (found != null || !tryNextStream(seekMs, "Source too slow.")) begin(found ?: seekMs)
+                }
+            }
+        }
         if (!isReconnect) {
             mkvChapters = emptyList()
             mkvChaptersScheduledForUrl = ""
@@ -1984,23 +2016,26 @@ class PlayerActivity : AppCompatActivity() {
         handler.postDelayed(hideHudRunnable, 5000L)
     }
 
-    private fun saveProgress() {
-        val info = resumeInfo ?: return
-        val p = player ?: return
+    /** False if there was nothing worth saving. */
+    private fun saveProgress(): Boolean {
+        val info = resumeInfo ?: return false
+        val p = player ?: return false
         val posSec = p.currentPosition / 1000L
         val durSec = p.duration.coerceAtLeast(0L) / 1000L
         // After finish() the page owns the position and has cleared this one
-        if (progressHandedOver || onPlaceholder || durSec <= 30L || posSec <= 10L) return
+        if (progressHandedOver || onPlaceholder || durSec <= 30L || posSec <= 10L) return false
         progressSavedAt = System.currentTimeMillis()
         val pending = JSONObject()
             .put("profileId", info.optString("profileId")).put("item", info.optJSONObject("item"))
             .put("id", itemId).put("season", season).put("episode", episode)
             .put("posSec", posSec).put("durSec", durSec).put("at", progressSavedAt)
         progressPrefs(this).edit().putString("pending", pending.toString()).apply()
+        return true
     }
 
     override fun onPause() {
-        saveProgress()
+        // Leaving with Home or turning the TV off may never come back here, so other devices hear about it now
+        if (saveProgress() && !isFinishing) MainActivity.syncSavedProgress()
         progressHandedOver = isFinishing
         super.onPause()
     }
@@ -2035,7 +2070,6 @@ class PlayerActivity : AppCompatActivity() {
         handler.removeCallbacksAndMessages(null)
         stopLaunchShimmer()
         ioExecutor.shutdownNow()
-        backupExecutor.shutdownNow()
         try { dynamicsProcessing?.release() } catch (_: Exception) {}
         try { loudnessEnhancer?.release() } catch (_: Exception) {}
         player?.release()

@@ -47,6 +47,12 @@ class MainActivity : AppCompatActivity() {
             wv.post { wv.evaluateJavascript(js, null) }
         }
 
+        /** Has the page record and sync the position the player just saved, without waiting for the player to close. */
+        fun syncSavedProgress() {
+            val wv = activeWebView?.get() ?: return
+            wv.post { wv.evaluateJavascript("window.__recoverPendingProgress && window.__recoverPendingProgress(true);", null) }
+        }
+
         fun rateFromPlayer(itemId: String, rating: String) {
             val wv = activeWebView?.get() ?: return
             wv.post { wv.evaluateJavascript("window.__rateFromPlayer(${JSONObject.quote(itemId)}, ${JSONObject.quote(rating)});", null) }
@@ -215,11 +221,9 @@ class MainActivity : AppCompatActivity() {
 
                     val headersObj = obj.optJSONObject("headers")
                     val hasProxyHeaders = headersObj != null && headersObj.length() > 0
-                    // Cancel any passive prewarms and immediately start priority fast-start prefetch for the chosen stream!
-                    StreamLinks.cancelPassive()
-                    if (url.isNotBlank() && !hasProxyHeaders) {
-                        StreamLinks.prepare(url, AppHttp.media(), ioExecutor)
-                    }
+                    // Start on the chosen stream before the player opens. If it is already being looked up, that carries on
+                    if (url.isNotBlank() && !hasProxyHeaders) StreamLinks.prepare(url, AppHttp.media())
+                    else StreamLinks.cancelPassive()
 
                     val intent = Intent(this@MainActivity, PlayerActivity::class.java).apply {
                         putExtra("payload", payloadJson)
@@ -236,7 +240,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         @JavascriptInterface
-        fun prepareLink(url: String) = StreamLinks.preparePassive(url, AppHttp.media(), ioExecutor)
+        fun prepareLink(url: String, startSec: Int) = StreamLinks.preparePassive(url, AppHttp.media(), startSec * 1000L)
 
         @JavascriptInterface
         fun getPendingProgress(): String = PlayerActivity.progressPrefs(this@MainActivity).getString("pending", null) ?: ""

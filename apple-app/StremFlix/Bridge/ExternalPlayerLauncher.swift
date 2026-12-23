@@ -16,6 +16,30 @@ enum ExternalPlayerLauncher {
         let opened: Bool
         let playerName: String
         let errorMessage: String?
+        /// Set when IINA opened it: IINA saves its position under this address.
+        var iinaAddress: String? = nil
+    }
+
+    /// The stream Play would open, looked up while its title page is on screen.
+    @MainActor private static var prepared: (url: URL, at: Date, final: Task<URL, Never>)?
+
+    @MainActor
+    static func prepare(_ url: URL) {
+        guard freshlyPrepared(url) == nil else { return }
+        prepared = (url, .now, Task { await resolveFinalURL(url) })
+    }
+
+    /// Debrid links expire, and an external player cannot ask for a new one.
+    @MainActor
+    private static func freshlyPrepared(_ url: URL) -> Task<URL, Never>? {
+        guard let prepared, prepared.url == url, prepared.at.timeIntervalSinceNow > -20 * 60 else { return nil }
+        return prepared.final
+    }
+
+    @MainActor
+    static func finalURL(for url: URL) async -> URL {
+        if let task = freshlyPrepared(url) { return await task.value }
+        return await resolveFinalURL(url)
     }
 
     /// Follows any short debrid 302 redirect (e.g. TorBox/Torrentio resolve link) so external players open the final CDN URL directly.
@@ -36,8 +60,8 @@ enum ExternalPlayerLauncher {
     }
 
     @MainActor
-    static func open(streamURL: URL, preferred: String, subtitleURL: URL?) async -> LaunchResult {
-        let resolvedURL = await resolveFinalURL(streamURL)
+    static func open(streamURL: URL, preferred: String, subtitleURL: URL?, startSec: Int) async -> LaunchResult {
+        let resolvedURL = await finalURL(for: streamURL)
         let raw = resolvedURL.absoluteString
         let encoded = raw.addingPercentEncoding(withAllowedCharacters: .urlParameterValue) ?? raw
         let subEncoded = subtitleURL?.absoluteString.addingPercentEncoding(withAllowedCharacters: .urlParameterValue)
@@ -91,7 +115,7 @@ enum ExternalPlayerLauncher {
         #elseif os(macOS)
         let choice = preferred.isEmpty ? "iina" : preferred.lowercased()
         let tryIINA: () -> Bool = {
-            if let deepLink = URL(string: "iina://weblink?url=\(encoded)"),
+            if let deepLink = URL(string: "iina://weblink?url=\(encoded)&mpv_start=\(startSec)"),
                NSWorkspace.shared.open(deepLink) {
                 return true
             }
@@ -130,7 +154,7 @@ enum ExternalPlayerLauncher {
         case "infuse":
             if tryInfuse() { return LaunchResult(opened: true, playerName: "Infuse", errorMessage: nil) }
         default:
-            if tryIINA() { return LaunchResult(opened: true, playerName: "IINA", errorMessage: nil) }
+            if tryIINA() { return LaunchResult(opened: true, playerName: "IINA", errorMessage: nil, iinaAddress: raw) }
             if tryVLC() { return LaunchResult(opened: true, playerName: "VLC", errorMessage: nil) }
             if tryInfuse() { return LaunchResult(opened: true, playerName: "Infuse", errorMessage: nil) }
         }

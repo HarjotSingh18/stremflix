@@ -4,32 +4,40 @@ import android.util.Log
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.Executor
+import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 
 /**
  * Resolves debrid redirects AND prefetches the MKV header (512 KB) + full Cues seek index (<= 2.5 MB)
- * via bounded HTTP Range requests on a single warm keep-alive socket.
+ * via bounded HTTP Range requests on a single warm keep-alive socket. Ahead of time it also fetches the
+ * first seconds of video from where Play would start, so pressing Play needs no network at all.
  *
  * Passive prewarms cancel any previous passive request so browsing never floods TorBox/Wi-Fi.
  * Priority prepares (on Play / Detail / backup failover) run fast with a 6s ceiling so dead streams fail over fast.
  */
 object StreamLinks {
-    private const val KEEP_MS = 20 * 60_000L // debrid CDN links expire; older ones are re-resolved
+    // Longer than most videos, so seeking late in one, or starting the next episode, skips the slow redirect.
+    // A link that has expired sooner fails once and the player looks it up again (see forget)
+    private const val KEEP_MS = 3 * 60 * 60_000L
     private const val MAX_WAIT_SEC = 6L      // never block ExoPlayer >6s on a dead debrid redirect
     private const val MAX_ENTRIES = 4
     private const val HEAD_PREFETCH_BYTES = 524_288   // 512 KB covers MKV header + Tracks + initial keyframes
     private const val CUES_MAX_BYTES = 2_621_440L     // 2.5 MB covers full Cues + trailing tags even on 3-hour 4K movies
+    private const val START_BYTES = 4 * 1024 * 1024   // 1-3s of 4K: enough to be playing before the network is needed
+    private const val MAX_SNAP_MS = 12_000L           // never resume further back than this (x264/x265 keyframes are ~10s apart)
 
     class PreparedStream(
         val resolvedUrl: String,
         val totalLength: Long,
         val headBytes: ByteArray,
         val tailOffset: Long,
-        val tailBytes: ByteArray?
+        val tailBytes: ByteArray?,
+        val startOffset: Long = -1L,
+        val startBytes: ByteArray? = null
     )
 
     private class Link(
@@ -39,12 +47,14 @@ object StreamLinks {
     )
 
     private val links = ConcurrentHashMap<String, Link>()
+    // Its own threads: behind slow addon requests, or shut down with the player, a link would never arrive
+    private val executor = Executors.newCachedThreadPool()
     private val CONTENT_RANGE_RX = Regex("""bytes\s+\d+-\d+/(\d+)""", RegexOption.IGNORE_CASE)
 
-    @Volatile
+    // All three are guarded by this object's lock
     private var activePassiveCall: Call? = null
-    @Volatile
     private var activePassiveUrl: String? = null
+    private var fetchingStart = false // activePassiveCall is for the first seconds of video, which Play can do without
 
     /** Cancels any in-flight passive prewarm so it never competes with active playback. */
     @Synchronized
@@ -61,23 +71,47 @@ object StreamLinks {
 
     /** Passive prewarm (e.g. Detail Page open): cancels any previous passive prewarm so only 1 runs at a time. */
     @Synchronized
-    fun preparePassive(url: String, client: OkHttpClient, executor: Executor) {
+    fun preparePassive(url: String, client: OkHttpClient, startMs: Long = 0L) {
+        dropExpired()
         if (links.containsKey(url)) return
         cancelPassive()
         activePassiveUrl = url
-        prepareInternal(url, client, executor, isPassive = true)
+        prepareInternal(url, client, startMs)
     }
 
-    /** High-priority prepare (Play clicked or backup stream pre-warm during failover): cancels passive calls first. */
+    /** High-priority prepare (Play clicked or backup stream pre-warm during failover): cancels passive calls for other streams first. */
     @Synchronized
-    fun prepare(url: String, client: OkHttpClient, executor: Executor) {
-        if (activePassiveUrl != url) cancelPassive()
-        prepareInternal(url, client, executor, isPassive = false)
+    fun prepare(url: String, client: OkHttpClient) {
+        if (activePassiveUrl == url) {
+            // Already on its way: let it finish, and out of reach of the next passive prewarm
+            if (fetchingStart) activePassiveCall?.cancel() // the player reads on from what has arrived
+            activePassiveCall = null
+            activePassiveUrl = null
+        } else cancelPassive()
+        dropExpired()
+        prepareInternal(url, client, 0L)
     }
 
-    private fun prepareInternal(url: String, client: OkHttpClient, executor: Executor, isPassive: Boolean) {
+    private fun dropExpired() {
         val now = System.currentTimeMillis()
         links.values.removeAll { now - it.at > KEEP_MS }
+    }
+
+    /** Notes the call so it can be cancelled. False once this stream is no longer a passive prewarm. */
+    @Synchronized
+    private fun trackPassive(url: String, call: Call, isStart: Boolean = false): Boolean {
+        if (activePassiveUrl != url) return false
+        activePassiveCall = call
+        fetchingStart = isStart
+        return true
+    }
+
+    @Synchronized
+    private fun untrack(call: Call) {
+        if (activePassiveCall === call) activePassiveCall = null
+    }
+
+    private fun prepareInternal(url: String, client: OkHttpClient, startMs: Long) {
         if (links.containsKey(url)) return
         while (links.size >= MAX_ENTRIES) {
             val oldest = links.entries.minByOrNull { it.value.at }?.key ?: break
@@ -89,7 +123,7 @@ object StreamLinks {
             var totalLength = -1L
             var headBytes = ByteArray(0)
             val call = client.newCall(Request.Builder().url(url).header("Range", "bytes=0-${HEAD_PREFETCH_BYTES - 1}").build())
-            if (isPassive) activePassiveCall = call
+            trackPassive(url, call)
             try {
                 call.execute().use { resp ->
                     if (resp.code !in 200..299) return@use
@@ -102,7 +136,7 @@ object StreamLinks {
             } catch (_: Exception) {
                 return@FutureTask null
             } finally {
-                if (isPassive && activePassiveCall === call) activePassiveCall = null
+                untrack(call)
             }
             val finalUrl = resolvedUrl ?: return@FutureTask null
             val cuesOff = MkvChapters.findCuesOffset(headBytes) ?: -1L
@@ -110,39 +144,58 @@ object StreamLinks {
         }
 
         val cuesTask = FutureTask<PreparedStream?> {
-            val head = try { headTask.get(MAX_WAIT_SEC, TimeUnit.SECONDS) } catch (_: Exception) { null } ?: return@FutureTask null
+            val head = headTask.get() ?: return@FutureTask null
             val tHead = System.currentTimeMillis() - tStart
-            val cuesOff = head.tailOffset
-            if (cuesOff < head.headBytes.size || head.totalLength <= 0L || cuesOff >= head.totalLength) {
-                Log.i("StremFlixPerf", "prepareFast head=${head.headBytes.size / 1024}KB (${tHead}ms) cues=0KB total=${tHead}ms")
-                return@FutureTask head
-            }
-            val tailEnd = minOf(head.totalLength - 1L, cuesOff + CUES_MAX_BYTES - 1L)
-            val expectLen = (tailEnd - cuesOff + 1L).toInt()
-            var tailBytes: ByteArray? = null
-            val call = client.newCall(Request.Builder().url(head.resolvedUrl).header("Range", "bytes=$cuesOff-$tailEnd").build())
-            if (isPassive) activePassiveCall = call
-            try {
-                call.execute().use { resp ->
-                    if (resp.code == 206) {
-                        val bytes = readBounded(resp.body?.byteStream(), expectLen)
-                        if (bytes.isNotEmpty()) tailBytes = bytes
-                    }
-                }
-            } catch (_: Exception) {
-            } finally {
-                if (isPassive && activePassiveCall === call) activePassiveCall = null
-            }
-            val tTotal = System.currentTimeMillis() - tStart
-            Log.i("StremFlixPerf", "prepareFast head=${head.headBytes.size / 1024}KB (${tHead}ms) cues=${(tailBytes?.size ?: 0) / 1024}KB total=${tTotal}ms")
-            PreparedStream(head.resolvedUrl, head.totalLength, head.headBytes, cuesOff, tailBytes)
+            val headSize = head.headBytes.size.toLong()
+            val tailBytes = if (head.tailOffset in headSize until head.totalLength) fetchRange(url, head, head.tailOffset, CUES_MAX_BYTES, client) else null
+            val withCues = PreparedStream(head.resolvedUrl, head.totalLength, head.headBytes, head.tailOffset, tailBytes)
+
+            val startOffset = if (startMs <= 0L) headSize else findCue(withCues, startMs)?.offset?.coerceAtLeast(headSize) ?: -1L
+            val startBytes = if (startOffset in 1L until head.totalLength) fetchRange(url, head, startOffset, START_BYTES.toLong(), client, isStart = true) else null
+            Log.i("StremFlixPerf", "prepareFast head=${headSize / 1024}KB (${tHead}ms) cues=${(tailBytes?.size ?: 0) / 1024}KB start=${(startBytes?.size ?: 0) / 1024}KB total=${System.currentTimeMillis() - tStart}ms")
+            PreparedStream(head.resolvedUrl, head.totalLength, head.headBytes, head.tailOffset, tailBytes, startOffset, startBytes)
         }
 
-        links[url] = Link(headTask, cuesTask, now)
+        val link = Link(headTask, cuesTask, tStart)
+        links[url] = link
         executor.execute {
             headTask.run()
             cuesTask.run()
+            if (headTask.get() == null) links.remove(url, link) // failed: the next try starts over
         }
+    }
+
+    private fun fetchRange(url: String, head: PreparedStream, from: Long, max: Long, client: OkHttpClient, isStart: Boolean = false): ByteArray? {
+        val to = minOf(head.totalLength, from + max) - 1L
+        val call = client.newCall(Request.Builder().url(head.resolvedUrl).header("Range", "bytes=$from-$to").build())
+        if (!trackPassive(url, call, isStart) && isStart) return null // Play was pressed: the player reads this part itself
+        return try {
+            call.execute().use { resp -> if (resp.code == 206) readBounded(resp.body?.byteStream(), (to - from + 1L).toInt()).takeIf { it.isNotEmpty() } else null }
+        } catch (_: Exception) {
+            null
+        } finally {
+            untrack(call)
+        }
+    }
+
+    private fun findCue(p: PreparedStream, targetMs: Long): MkvChapters.Cue? {
+        if (p.tailBytes != null) return MkvChapters.findCue(p.headBytes, p.tailBytes, 0, targetMs)
+        if (p.tailOffset !in 0L until p.headBytes.size) return null
+        return MkvChapters.findCue(p.headBytes, p.headBytes, p.tailOffset.toInt(), targetMs)
+    }
+
+    /**
+     * The keyframe to resume [targetMs] from: just before it, or [targetMs] itself when the file has none close by.
+     * Null if the seek index has not arrived within [waitMs].
+     */
+    fun keyframeBefore(url: String, targetMs: Long, waitMs: Long): Long? {
+        val link = links[url] ?: return targetMs
+        val prepared = try {
+            link.cuesTask.get(waitMs, TimeUnit.MILLISECONDS)
+        } catch (_: Exception) {
+            return null
+        } ?: return targetMs
+        return findCue(prepared, targetMs)?.timeMs?.takeIf { targetMs - it <= MAX_SNAP_MS } ?: targetMs
     }
 
     /**
@@ -176,12 +229,13 @@ object StreamLinks {
         return CONTENT_RANGE_RX.find(header)?.groupValues?.getOrNull(1)?.toLongOrNull() ?: -1L
     }
 
+    /** Up to [maxBytes]. If the connection breaks or is cancelled, what had arrived by then. */
     private fun readBounded(stream: java.io.InputStream?, maxBytes: Int): ByteArray {
         if (stream == null || maxBytes <= 0) return ByteArray(0)
         val buf = ByteArray(maxBytes)
         var total = 0
         while (total < maxBytes) {
-            val n = stream.read(buf, total, maxBytes - total)
+            val n = try { stream.read(buf, total, maxBytes - total) } catch (_: IOException) { -1 }
             if (n <= 0) break
             total += n
         }

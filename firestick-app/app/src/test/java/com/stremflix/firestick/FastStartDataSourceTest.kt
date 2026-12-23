@@ -84,4 +84,26 @@ class FastStartDataSourceTest {
 
         assertEquals(12_345_691L, MkvChapters.findCuesOffset(mkv))
     }
+
+    @Test fun headerContinuesIntoTheFirstSecondsOfVideo() {
+        val full = ByteArray(1000) { (it % 251).toByte() }
+        val prepared = StreamLinks.PreparedStream(
+            resolvedUrl = "https://cdn.example/video.mkv",
+            totalLength = full.size.toLong(),
+            headBytes = full.copyOfRange(0, 200),
+            tailOffset = 850L,
+            tailBytes = null,
+            startOffset = 200L,
+            startBytes = full.copyOfRange(200, 500)
+        )
+        val head = FastStartDataSource.matchSlice(prepared, 0L, C.LENGTH_UNSET.toLong())!!
+        head.readInto(ByteArray(200), 0, 200)
+        val start = FastStartDataSource.matchSlice(prepared, head.spilloverPos, head.totalRemaining)!!
+        val buf = ByteArray(300)
+        assertEquals(300, start.readInto(buf, 0, 300))
+        assertArrayEquals(full.copyOfRange(200, 500), buf)
+        assertEquals(500L, start.spilloverPos)
+        assertEquals(500L, start.totalRemaining)
+        assertNull("cues that never arrived", FastStartDataSource.matchSlice(prepared, 850L, C.LENGTH_UNSET.toLong()))
+    }
 }

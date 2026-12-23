@@ -54,6 +54,9 @@ private func buildAppleUserScript(platform: String) -> WKUserScript {
         payload.action = 'playVideo';
         window.webkit.messageHandlers.appleBridge.postMessage(payload);
       },
+      prepareLink: function(url) {
+        window.webkit.messageHandlers.appleBridge.postMessage({ action: 'prepareLink', url: String(url || '') });
+      },
       copyText: function(text) {
         window.webkit.messageHandlers.appleBridge.postMessage({ action: 'copyText', text: String(text || '') });
       },
